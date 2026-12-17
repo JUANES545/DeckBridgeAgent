@@ -33,6 +33,13 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "v$version" ]]
           echo "VERSION=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "$GITHUB_REF_NAME" > studio-build.txt
+          else
+            echo dev > studio-build.txt
+            version="$version-dev"
+          fi
+          echo "STUDIO_VERSION=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install Python deps
         run: |
@@ -74,6 +81,7 @@ jobs:
             --hidden-import=rumps \
             --add-data "ui:ui" \
             --add-data "CHANGELOG.md:." \
+            --add-data "studio-build.txt:." \
             --add-data "builds/mac/menubar_template.png:builds/mac" \
             --add-data "builds/mac/menubar_template@2x.png:builds/mac" \
             --collect-all rumps \
@@ -100,7 +108,7 @@ jobs:
 
       - name: Check Studio inside the signed app
         timeout-minutes: 2
-        run: dist/DeckBridge.app/Contents/MacOS/DeckBridge --studio-check
+        run: dist/DeckBridge.app/Contents/MacOS/DeckBridge --studio-check "${{ steps.ver.outputs.STUDIO_VERSION }}"
 
       - name: Install create-dmg
         run: brew install create-dmg
@@ -157,6 +165,13 @@ jobs:
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "v$version" ]]
           echo "VERSION=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "$GITHUB_REF_NAME" > studio-build.txt
+          else
+            echo dev > studio-build.txt
+            version="$version-dev"
+          fi
+          echo "STUDIO_VERSION=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install Python deps
         run: |
@@ -184,6 +199,7 @@ jobs:
             --collect-all webview `
             --add-data "ui;ui" `
             --add-data "CHANGELOG.md;." `
+            --add-data "studio-build.txt;." `
             server.py
 
       - name: Verify Windows resources
@@ -199,7 +215,7 @@ jobs:
       - name: Check Studio inside the Windows executable
         timeout-minutes: 2
         run: |
-          $check = Start-Process -FilePath .\dist\DeckBridge\DeckBridge.exe -ArgumentList '--studio-check' -PassThru -Wait
+          $check = Start-Process -FilePath .\dist\DeckBridge\DeckBridge.exe -ArgumentList '--studio-check','${{ steps.ver.outputs.STUDIO_VERSION }}' -PassThru -Wait
           if ($check.ExitCode -ne 0) { throw "Studio bundle check failed: $($check.ExitCode)" }
 
       - name: Patch version in .iss

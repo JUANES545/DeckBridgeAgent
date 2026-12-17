@@ -14,10 +14,12 @@ from PIL import ImageTk
 import studio_profiles as profiles
 
 
-def check_bundle():
+def check_bundle(expected_version=None):
     """Smoke check run inside each windowed executable without opening a listener."""
-    import studio
+    from studio import studio_version
     from studio_state import StudioState, identity
+    if expected_version and studio_version() != expected_version:
+        raise RuntimeError("Studio metadata does not match the build")
     if sys.platform == "win32":
         from pycaw.pycaw import AudioUtilities
         from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager
@@ -83,7 +85,8 @@ def launch(*, allow_legacy: bool) -> bool:
 
 def show(host, owner=None):
     root = tk.Toplevel(owner) if owner else tk.Tk()
-    root.title("DeckBridge Studio")
+    from update_checker import studio_version
+    root.title(f"DeckBridge Studio · {studio_version()}")
     root.resizable(True, True)
     pane = ttk.Frame(root, padding=16)
     pane.pack(fill="both", expand=True)

@@ -49,7 +49,7 @@ def test_tls_pair_status_receipts_and_revocation(tmp_path, monkeypatch):
             assert request("pair", data)[0] == 403
             code, snapshot = request("status", token=token)
             assert code == 200 and snapshot["volume"] == 41 and snapshot["active_app"] is None
-            assert snapshot["protocol"] == 1 and snapshot["agent_version"] == studio.ui_version()
+            assert snapshot["protocol"] == 1 and snapshot["agent_version"].endswith("-dev")
             assert request("config", token=token) == (204, None)
             host.share(b'{"name":"Media"}')
             assert request("config", token=token) == (200, {"name": "Media"})

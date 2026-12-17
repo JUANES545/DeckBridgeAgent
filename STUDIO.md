@@ -74,6 +74,8 @@ TLS 1.2 or later on the selected IPv4 address, port 8768. The QR has `deckbridge
 
 On transport interruption, reuse the same UUID and action. Studio records a receipt before dispatch and replays completed results across restarts. HTTP `409 id_conflict` means the UUID was reused with a different action. `409 outcome_unknown` means execution may have started before interruption; inspect the desktop before retrying with a new ID. Other errors include `400 invalid_action`, `401 unauthorized`, `403 not_allowed` and `500 execution_failed`. Do not delete the database to clear uncertain actions.
 
+`agent_version` comes from the first release heading in the bundled changelog. Source runs and untagged builds append `-dev`; if the changelog is unavailable Studio reports `dev`. A tagged build reports the plain version only when the tag matches the changelog. CI checks that value inside both packaged executables.
+
 ## Isolated phone integration
 
 With both devices online, `python studio.py --window --host <desktop-tailnet-ip> --test-peer <phone-tailnet-ip>` checks the local Tailscale client's device list and accepts only that Android peer. The temporary listener uses a fresh identity and normal QR pairing. It accepts only `{"type":"test_echo"}` as an action. It cannot launch applications, type or change the volume. Closing the window discards the test pairing. No device is contacted by the test suite.

@@ -273,6 +273,18 @@ class TestGetUpdateState:
 # _read_current_version
 # ---------------------------------------------------------------------------
 
+def test_studio_reports_release_only_for_matching_tag(tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    monkeypatch.setattr(update_checker, "ui_version", lambda: "1.2.3")
+    try:
+        for marker, expected in [("dev", "1.2.3-dev"), ("v1.2.2", "1.2.3-dev"), ("v1.2.3", "1.2.3")]:
+            (tmp_path / "studio-build.txt").write_text(marker)
+            update_checker.studio_version.cache_clear()
+            assert update_checker.studio_version() == expected
+    finally:
+        update_checker.studio_version.cache_clear()
+
+
 class TestReadCurrentVersion:
 
     def test_status_reuses_version_across_polls(self):

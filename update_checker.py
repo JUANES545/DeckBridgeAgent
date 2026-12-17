@@ -69,6 +69,21 @@ def ui_version() -> str:
     return "—" if version == "0.0.0" else version
 
 
+@cache
+def studio_version() -> str:
+    """Only a bundle built for the matching release tag is a release."""
+    import sys
+    version = ui_version()
+    if version == "—":
+        return "dev"
+    bundle = getattr(sys, "_MEIPASS", None)
+    if bundle:
+        marker = Path(bundle) / "studio-build.txt"
+        if marker.is_file() and marker.read_text(encoding="ascii").strip() == f"v{version}":
+            return version
+    return f"{version}-dev"
+
+
 def _read_dismissed() -> str:
     try:
         data = json.loads(_STATE_FILE.read_text(encoding="utf-8"))
