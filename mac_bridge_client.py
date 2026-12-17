@@ -65,6 +65,7 @@ RECONNECT_MAX_S = 30
 _STATE_DIR = Path.home() / ".deckbridge"
 _PAIRED_DEVICE_JSON = _STATE_DIR / "paired_device.json"
 _BRIDGE_CONFIG_JSON = _STATE_DIR / "mac_bridge.json"
+_config_lock = threading.Lock()
 
 
 # ── Credentials ──────────────────────────────────────────────────────────────
@@ -79,22 +80,43 @@ def _read_pair_token() -> Optional[str]:
         return None
 
 
-def _read_bridge_config() -> dict[str, Any]:
+def _read_bridge_config(*, strict: bool = False) -> dict[str, Any]:
     try:
-        return json.loads(_BRIDGE_CONFIG_JSON.read_text(encoding="utf-8"))
-    except Exception:
+        data = json.loads(_BRIDGE_CONFIG_JSON.read_text(encoding="utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("expected an object in mac_bridge.json")
+        return data
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        if strict:
+            raise
+        _log.warning("mac_bridge: cannot read saved configuration: %s", exc)
         return {}
 
 
 def _write_bridge_config(updates: dict[str, Any]) -> None:
     """Merge *updates* into the existing config file atomically."""
-    _STATE_DIR.mkdir(parents=True, exist_ok=True)
-    cfg = _read_bridge_config()
-    cfg.update({k: v for k, v in updates.items() if v is not None})
-    _BRIDGE_CONFIG_JSON.write_text(
-        json.dumps(cfg, indent=2),
-        encoding="utf-8",
-    )
+    with _config_lock:
+        _STATE_DIR.mkdir(parents=True, exist_ok=True)
+        cfg = _read_bridge_config(strict=True)
+        changes = {k: v for k, v in updates.items() if v is not None and cfg.get(k) != v}
+        if not changes:
+            return
+        tmp = _BRIDGE_CONFIG_JSON.with_suffix(".tmp")
+        try:
+            tmp.write_text(json.dumps({**cfg, **changes}, indent=2), encoding="utf-8")
+            tmp.replace(_BRIDGE_CONFIG_JSON)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def _remember_endpoint(**updates: Any) -> None:
+    """A cache write failure must not drop an established connection."""
+    try:
+        _write_bridge_config(updates)
+    except (OSError, ValueError) as exc:
+        _log.warning("mac_bridge: could not save endpoint: %s", exc)
 
 
 def write_bridge_config(android_ip: str, android_port: int = BRIDGE_PORT) -> None:
@@ -312,7 +334,7 @@ def _resolve_base_url(pair_token: Optional[str]) -> Optional[str]:
         if _health_ok(url, pair_token):
             _log.info("mac_bridge: connected via ADB forward (device=%s)", device)
             # Remember this device serial for faster reconnect next time
-            _write_bridge_config({"last_adb_serial": device})
+            _remember_endpoint(last_adb_serial=device)
             return url
         _log.debug("mac_bridge: ADB forward up but Android not responding at %s", url)
 
@@ -320,12 +342,18 @@ def _resolve_base_url(pair_token: Optional[str]) -> Optional[str]:
     cfg = _read_bridge_config()
     android_ip = str(cfg.get("android_ip") or "").strip()
     if android_ip:
-        port = int(cfg.get("android_port") or BRIDGE_PORT)
-        url = f"http://{android_ip}:{port}"
-        if _health_ok(url, pair_token):
-            _log.info("mac_bridge: connected via saved LAN IP %s", url)
-            return url
-        _log.debug("mac_bridge: saved LAN IP %s not reachable", url)
+        try:
+            port = int(str(cfg.get("android_port", BRIDGE_PORT)))
+            if not 1 <= port <= 65535:
+                raise ValueError("port out of range")
+        except ValueError:
+            _log.warning("mac_bridge: invalid saved Android port; skipping LAN address")
+        else:
+            url = f"http://{android_ip}:{port}"
+            if _health_ok(url, pair_token):
+                _log.info("mac_bridge: connected via saved LAN IP %s", url)
+                return url
+            _log.debug("mac_bridge: saved LAN IP %s not reachable", url)
 
     # ── 2b. Saved Tailscale IP from previous session ───────────────────────────
     ts_saved = str(cfg.get("tailscale_ip") or "").strip()
@@ -344,7 +372,7 @@ def _resolve_base_url(pair_token: Optional[str]) -> Optional[str]:
             _log.info("mac_bridge: connected via Tailscale IP %s", ts_ip)
             # Save as tailscale_ip — do NOT overwrite android_ip so the LAN IP
             # (192.168.x.x) survives for sessions without Tailscale.
-            _write_bridge_config({"tailscale_ip": ts_ip})
+            _remember_endpoint(tailscale_ip=ts_ip)
             return url
         _log.debug("mac_bridge: Tailscale IP %s not reachable (bridge server may be off)", ts_ip)
 
@@ -354,8 +382,8 @@ def _resolve_base_url(pair_token: Optional[str]) -> Optional[str]:
     if discovered_url:
         if _health_ok(discovered_url, pair_token):
             discovered_ip = discovered_url.split("//")[1].split(":")[0]
-            write_bridge_config(discovered_ip, BRIDGE_PORT)
-            _log.info("mac_bridge: connected via UDP discovery, saved IP %s", discovered_ip)
+            _remember_endpoint(android_ip=discovered_ip, android_port=BRIDGE_PORT)
+            _log.info("mac_bridge: connected via UDP discovery at %s", discovered_ip)
             return discovered_url
         _log.debug("mac_bridge: UDP-discovered url %s not healthy", discovered_url)
 

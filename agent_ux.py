@@ -448,7 +448,11 @@ class AgentUx:
         if not ip:
             _emit("(menu) Usage:  i <ip>   e.g.  i 192.168.1.31")
             return
-        write_bridge_config(ip, BRIDGE_PORT)
+        try:
+            write_bridge_config(ip, BRIDGE_PORT)
+        except (OSError, ValueError) as exc:
+            _emit(f"(menu) Could not save Android IP: {exc}")
+            return
         _emit(_box("Android IP saved", [
             f"android_ip={ip}  port={BRIDGE_PORT}",
             "Bridge client will try this IP on the next reconnect cycle.",
