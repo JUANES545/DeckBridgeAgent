@@ -81,3 +81,28 @@ def test_draft_rejects_credential_fields_and_duplicate_ids():
     deck["deck"]["token"] = "not a deck field"
     with pytest.raises(ValueError):
         profiles.encode(deck)
+
+
+def test_android_roundtrip_preserves_images_gestures_and_unnamed_page(tmp_path, monkeypatch):
+    monkeypatch.setenv("DECKBRIDGE_STATE_DIR", str(tmp_path))
+    fixture = Path(__file__).parent / "fixtures" / "studio-roundtrip.deckbridge"
+    original = json.loads(fixture.read_bytes())
+    created = tools.save(profiles.load(fixture))
+    assert tools.read_profile()["profile"] == original
+    button = original["deck"]["pages"][0]["buttons"][0]
+    button["subtitle"] = "Edited"
+    tools.edit_profile(created["sha256"], "button", button)
+    assert json.loads((tmp_path / "studio" / "draft.deckbridge").read_bytes()) == original
+
+
+@pytest.mark.parametrize("field,value", [
+    ("label", "😀" * 51), ("subtitle", "x" * 201), ("id", "audio_private"),
+    ("iconToken", "data:image/png;base64,bm90IHBuZw=="), ("color", "#999"),
+    ("gestures", {"long": [{"intentId": "deck.intent.copy", "waitMs": 4000}] * 4}),
+    ("gestures", {"tap": [{"intentId": "deck.intent.inject_text", "waitMs": 0}]}),
+])
+def test_profile_bounds_match_android(field, value):
+    draft = profiles.example("Work")
+    draft["deck"]["pages"][0]["buttons"][0][field] = value
+    with pytest.raises(ValueError):
+        profiles.encode(draft)

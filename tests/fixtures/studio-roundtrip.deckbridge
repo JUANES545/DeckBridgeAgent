@@ -1,0 +1,47 @@
+{
+  "format": "deckbridge",
+  "version": 1,
+  "name": "Media",
+  "deck": {
+    "schemaVersion": 4,
+    "profileName": "Media",
+    "style": {
+      "theme": "TITANIUM",
+      "backdrop": "IMAGE",
+      "textSize": 18,
+      "immersive": false,
+      "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    },
+    "activePageIndex": 0,
+    "pages": [{
+      "columns": 1, "rows": 1,
+      "buttons": [{
+        "id": "play", "sortIndex": 0, "label": "Play", "subtitle": "Media",
+        "kind": "media", "intentId": "deck.intent.media.play_pause", "payload": {},
+        "enabled": true, "visible": true, "color": "#36a3f5",
+        "iconToken": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        "gestures": {"double": [{"intentId": "deck.intent.media.next_track", "waitMs": 250}]}
+      }]
+    }],
+    "knobs": [
+      {
+        "id": "knob_top", "sortIndex": 0, "label": "Volume", "subtitle": "", "enabled": true, "visible": true,
+        "rotateCcw": {"kind": "media", "intentId": "deck.intent.media.vol_down", "payload": {}},
+        "rotateCw": {"kind": "media", "intentId": "deck.intent.media.vol_up", "payload": {}},
+        "press": {"kind": "media", "intentId": "deck.intent.media.mute", "payload": {}}
+      },
+      {
+        "id": "knob_middle", "sortIndex": 1, "label": "Track", "subtitle": "", "enabled": true, "visible": true,
+        "rotateCcw": {"kind": "media", "intentId": "deck.intent.media.prev_track", "payload": {}},
+        "rotateCw": {"kind": "media", "intentId": "deck.intent.media.next_track", "payload": {}},
+        "press": {"kind": "media", "intentId": "deck.intent.media.play_pause", "payload": {}}
+      },
+      {
+        "id": "knob_bottom", "sortIndex": 2, "label": "Playback", "subtitle": "", "enabled": true, "visible": true,
+        "rotateCcw": {"kind": "media", "intentId": "deck.intent.media.vol_down", "payload": {}},
+        "rotateCw": {"kind": "media", "intentId": "deck.intent.media.vol_up", "payload": {}},
+        "press": {"kind": "media", "intentId": "deck.intent.media.play_pause", "payload": {}}
+      }
+    ]
+  }
+}

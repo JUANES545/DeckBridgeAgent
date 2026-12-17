@@ -1,9 +1,13 @@
 """Strict Android .deckbridge v1 exchange. A draft is never published by editing it."""
 from __future__ import annotations
 
+import base64
+import io
 import json
 import re
 from pathlib import Path
+
+from PIL import Image
 
 MAX_BYTES = 1024 * 1024
 KNOBS = ("knob_top", "knob_middle", "knob_bottom")
@@ -18,6 +22,9 @@ INTENTS = {
 ACTION = {"kind", "intentId", "payload"}
 CONTROL = {"id", "sortIndex", "label", "subtitle", "enabled", "visible"}
 GESTURES = {"rotateCcw", "rotateCw", "press"}
+ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
+PNG = "data:image/png;base64,"
+STEP_IDS = {"deck.intent." + name for kind in ("media", "key", "combo") for name in INTENTS[kind]}
 
 
 def require(condition: bool, field: str) -> None:
@@ -41,22 +48,66 @@ def validate_action(action: dict) -> None:
     payload = action["payload"]
     if kind == "text":
         require(isinstance(payload, dict) and payload.keys() == {"literal"}
-                and string(payload["literal"], 2000), "text payload")
+                and string(payload["literal"], 2000) and bool(payload["literal"].strip()), "text payload")
     else:
         require(payload == {}, "payload")
 
 
+def validate_image(value: str, side: int) -> None:
+    require(isinstance(value, str) and value.startswith(PNG) and len(value) <= MAX_BYTES, "PNG URI")
+    try:
+        raw = base64.b64decode(value[len(PNG):], validate=True)
+        require(len(raw) <= MAX_BYTES // 2, "PNG size")
+        with Image.open(io.BytesIO(raw), formats=["PNG"]) as image:
+            require(max(image.size) <= side, "PNG dimensions")
+            image.load()
+    except (OSError, Image.DecompressionBombError, SyntaxError) as exc:
+        raise ValueError("Invalid .deckbridge PNG") from exc
+
+
+def validate_style(style: dict) -> None:
+    require(isinstance(style, dict) and style.keys() - {"image"} == {"theme", "backdrop", "textSize", "immersive"}
+            and style["theme"] in ("OBSIDIAN", "TITANIUM", "MIDNIGHT")
+            and style["backdrop"] in ("GRID", "GRADIENT", "IMAGE", "ANIMATED")
+            and integer(style["textSize"], 10, 24) and type(style["immersive"]) is bool, "style")
+    if "image" in style or style["backdrop"] == "IMAGE":
+        validate_image(style.get("image"), 1280)
+
+
+def validate_steps(gestures: dict) -> None:
+    require(isinstance(gestures, dict) and bool(gestures)
+            and gestures.keys() <= {"tap", "double", "long"}, "gestures")
+    for steps in gestures.values():
+        require(isinstance(steps, list) and 1 <= len(steps) <= 8, "step count")
+        for step in steps:
+            require(isinstance(step, dict) and step.keys() == {"intentId", "waitMs"}
+                    and isinstance(step["intentId"], str) and step["intentId"] in STEP_IDS
+                    and integer(step["waitMs"], 0, 5000), "step")
+        require(sum(step["waitMs"] for step in steps) <= 15000, "sequence duration")
+
+
 def validate_control(item: dict, index: int, knob: bool, ids: set[str]) -> None:
     keys = CONTROL | (GESTURES if knob else ACTION)
-    require(isinstance(item, dict) and item.keys() - {"iconToken"} == keys, "control fields")
+    optional = {"iconToken"} if knob else {"iconToken", "color", "gestures"}
+    require(isinstance(item, dict) and item.keys() - optional == keys, "control fields")
     name = item["id"]
-    require(isinstance(name, str) and bool(re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name))
+    require(isinstance(name, str) and bool(ID.fullmatch(name)) and not name.startswith("audio_")
             and name not in ids, "control ID")
     ids.add(name)
     require(integer(item["sortIndex"], index, index), "sortIndex")
     require(all(type(item[k]) is bool for k in ("enabled", "visible")), "control flags")
     require(string(item["label"], 100) and (bool(item["label"].strip()) or item.get("kind") == "noop")
-            and string(item["subtitle"], 200) and string(item.get("iconToken", "")), "control label")
+            and string(item["subtitle"], 200), "control label")
+    if "iconToken" in item:
+        token = item["iconToken"]
+        require(isinstance(token, str), "icon")
+        if not ID.fullmatch(token):
+            require(not knob, "knob icon")
+            validate_image(token, 256)
+    if "color" in item:
+        require(isinstance(item["color"], str) and bool(re.fullmatch(r"#[a-fA-F0-9]{6}", item["color"])), "color")
+    if "gestures" in item:
+        validate_steps(item["gestures"])
     if knob:
         require(name == KNOBS[index], "knob ID")
         for key in GESTURES:
@@ -70,16 +121,18 @@ def encode(profile: dict) -> bytes:
             and profile["format"] == "deckbridge" and integer(profile["version"], 1, 1)
             and string(profile["name"], 64) and bool(profile["name"].strip()), "header")
     deck = profile["deck"]
-    require(isinstance(deck, dict) and deck.keys() == {"schemaVersion", "activePageIndex", "pages", "knobs"}
-            and integer(deck["schemaVersion"], 4, 4), "deck")
+    require(isinstance(deck, dict) and deck.keys() - {"profileName", "style"} ==
+            {"schemaVersion", "activePageIndex", "pages", "knobs"} and integer(deck["schemaVersion"], 4, 4)
+            and deck.get("profileName", profile["name"]) == profile["name"], "deck")
+    if "style" in deck:
+        validate_style(deck["style"])
     pages = deck["pages"]
     require(isinstance(pages, list) and 1 <= len(pages) <= 10
             and integer(deck["activePageIndex"], 0, len(pages) - 1), "pages")
     ids = set()
     for page in pages:
-        require(isinstance(page, dict) and {"name", "buttons"} <= page.keys()
-                <= {"name", "buttons", "columns", "rows"} and string(page["name"], 64)
-                and bool(page["name"].strip()), "page")
+        require(isinstance(page, dict) and {"buttons"} <= page.keys() <= {"name", "buttons", "columns", "rows"}
+                and ("name" not in page or (string(page["name"], 64) and bool(page["name"].strip()))), "page")
         w, h = page.get("columns", 3), page.get("rows", 3)
         require(integer(w, 1, 6) and integer(h, 1, 6) and isinstance(page["buttons"], list)
                 and len(page["buttons"]) == w * h, "grid")
@@ -94,10 +147,15 @@ def encode(profile: dict) -> bytes:
 
 
 def load(path: Path) -> dict:
+    def unique(pairs):
+        obj = dict(pairs)
+        require(len(obj) == len(pairs), "duplicate key")
+        return obj
+
     with path.open("rb") as file:
         raw = file.read(MAX_BYTES + 1)
     require(len(raw) <= MAX_BYTES, "size")
-    profile = json.loads(raw.decode("utf-8"))
+    profile = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     encode(profile)
     return profile
 
@@ -121,5 +179,7 @@ def example(name: str) -> dict:
              ])]
     return {"format": "deckbridge", "version": 1, "name": name, "deck": {
         "schemaVersion": 4, "activePageIndex": 0,
+        "profileName": name,
+        "style": {"theme": "OBSIDIAN", "backdrop": "GRID", "textSize": 14, "immersive": False},
         "pages": [{"name": "Media", "columns": 3, "rows": 2, "buttons": buttons}], "knobs": knobs,
     }}
