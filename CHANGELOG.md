@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.12.4] - 2026-12-17
+
+### Fixed
+- Mac Bridge now retries within five seconds once it detects a reconnected USB device, even after a long network outage.
+- An invalid saved LAN port no longer stops discovery. If the Mac cannot save a connection, the current session stays active and the previous settings remain intact.
+- Dismissing an update clears its notice in the desktop window without hiding a newer release.
+
+### Changed
+- The desktop window reuses the installed version instead of reading the changelog on every status refresh.
+- Windows and macOS now use the new DeckBridge Agent icon across the app, installers and desktop menus.
+- The [setup guide](https://github.com/JUANES545/DeckBridgeAgent#readme) includes an illustrated walkthrough and troubleshooting tips for pairing with [DeckBridge for Android](https://github.com/JUANES545/DeckBridge).
+
 ## [1.12.3] - 2026-05-24
 
 ### Fixed

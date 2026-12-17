@@ -17,7 +17,7 @@ jobs:
   # ── macOS — DeckBridge.dmg ─────────────────────────────────────────────────
   build-macos:
     name: macOS DMG
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - uses: actions/checkout@v4
@@ -29,8 +29,9 @@ jobs:
       - name: Get version
         id: ver
         run: |
-          version=0.0.0
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="${GITHUB_REF_NAME#v}"; fi
+          version=$(awk -F '[][]' '/^## \[/ {print $2; exit}' CHANGELOG.md)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "v$version" ]]
           echo "VERSION=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install Python deps
@@ -78,8 +79,12 @@ jobs:
           done
 
       - name: Patch Info.plist + re-sign
+        env:
+          VERSION: ${{ steps.ver.outputs.VERSION }}
         run: |
           PLIST="dist/DeckBridge.app/Contents/Info.plist"
+          plutil -replace CFBundleShortVersionString -string "$VERSION" "$PLIST"
+          plutil -replace CFBundleVersion -string "$VERSION" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$PLIST" 2>/dev/null \
             || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$PLIST"
           codesign --force --deep --sign - dist/DeckBridge.app
@@ -110,6 +115,7 @@ jobs:
             --skip-jenkins \
             "DeckBridgeAgent-v${VERSION}-macOS.dmg" \
             dmg_staging/
+          hdiutil verify "DeckBridgeAgent-v${VERSION}-macOS.dmg"
 
       - name: Stage tagged DMG
         if: github.ref_type == 'tag'
@@ -135,8 +141,9 @@ jobs:
         id: ver
         shell: bash
         run: |
-          version=0.0.0
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then version="${GITHUB_REF_NAME#v}"; fi
+          version=$(awk -F '[][]' '/^## \[/ {print $2; exit}' CHANGELOG.md)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "v$version" ]]
           echo "VERSION=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install Python deps
@@ -190,6 +197,13 @@ jobs:
         run: |
           "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" builds\windows\DeckBridgeAgent.iss
 
+      - name: Verify installer metadata
+        run: |
+          $file = Get-Item "DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe"
+          if ($file.Length -eq 0 -or $file.VersionInfo.ProductVersion -ne '${{ steps.ver.outputs.VERSION }}') {
+            throw "Missing installer data or incorrect product version: $($file.VersionInfo.ProductVersion)"
+          }
+
       - name: Stage tagged installer
         if: github.ref_type == 'tag'
         uses: actions/upload-artifact@v4
@@ -205,11 +219,19 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Extract release notes
+        run: |
+          awk '/^## \[/ {if (found) exit; found=1; next} found' CHANGELOG.md > release-notes.md
+          test -s release-notes.md
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          body_path: release-notes.md
           fail_on_unmatched_files: true
           files: |
             DeckBridgeAgent-*-macOS.dmg
