@@ -1,94 +1,41 @@
+<p align="center"><img src="ui/agent.png" width="104" height="104" alt="DeckBridge Agent"></p>
+
 # DeckBridge Agent
 
-Cross-platform host agent for the [DeckBridge Android app](https://github.com/JUANES545/DeckBridge). Runs on **macOS** and **Windows** from a single codebase.
+Use your Android phone as a shortcut pad for **Windows or macOS**. Tap a button in [DeckBridge for Android](https://github.com/JUANES545/DeckBridge) to run a keyboard shortcut, type a saved phrase or control media on your computer. On a Mac, you can also switch audio outputs.
 
-Receives macro actions over LAN from the Android app and executes them on the desktop: keyboard shortcuts, media keys, text injection, and (macOS) audio output switching.
+**[Download the desktop agent](https://github.com/JUANES545/DeckBridgeAgent/releases/latest)** · [Android app](https://github.com/JUANES545/DeckBridge) · [Developer guide](DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
 
----
+## See how it works
 
-## Quick start
+Illustrated walkthrough, 24 seconds. This is not a screen recording.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate          # macOS
-# .venv\Scripts\activate           # Windows
+https://github.com/user-attachments/assets/c0245fab-afc5-4aa8-a64e-263c72684ed2
 
-pip install -r requirements.txt
-python server.py                   # default port 8765
-python server.py 9000              # custom port
-```
+## Install on your computer
 
-On the phone: **Settings → PC over LAN**, enter the agent's IPv4, port 8765, tap **Test connection**.
+| Platform | Download | Open DeckBridge |
+| --- | --- | --- |
+| Windows | `Windows-Setup.exe` | Run the installer, then open DeckBridge from the system tray. Allow network access only on a trusted private network. |
+| macOS | `macOS.dmg` | Drag DeckBridge to Applications, launch it and click its menu bar icon. In **System Settings → Privacy & Security**, grant Accessibility and Input Monitoring. |
 
----
+You don't need Python for either download.
 
-## Platform setup
+## Connect your phone
 
-### macOS
+1. Connect both devices to the same trusted network. Open the agent and note its IPv4 address and port.
+2. In DeckBridge on Android, choose your computer and the LAN connection. If discovery doesn't find it, enter the address and port shown by the agent (default `8765`).
+3. Start pairing and confirm the device details before approving. For a QR invitation, choose **Parear** in the desktop window and scan the code with DeckBridge.
+4. Try a volume button. Check **Acciones recientes** on the desktop to see whether the command arrived.
 
-Grant **Accessibility** and **Input Monitoring** for Terminal (or the built binary) in System Settings → Privacy & Security.
+**Keep the agent on a trusted network.** Before pairing, it accepts LAN actions without a token. Pair promptly and don't expose the port to the internet. To disconnect permanently, choose **Olvidar dispositivo** and quit the agent if you won't pair another phone.
 
-**Build a double-click launcher:**
-```bash
-chmod +x builds/mac/build_mac_app.sh
-./builds/mac/build_mac_app.sh
-# Then launch: builds/mac/DeckBridge Mac Agent.command
-```
+## Troubleshooting
 
-### Windows
+| Symptom | What to check |
+| --- | --- |
+| The computer doesn't appear | Try its IPv4 address directly. LAN commands use TCP 8765 and discovery uses UDP 8766. Guest Wi-Fi may isolate devices. |
+| Commands arrive but the Mac doesn't respond | Check Accessibility permission for the app you launched, then reopen it. |
+| The Mac can't receive inbound connections | If your network policy allows it, use [Mac Bridge](DEVELOPMENT.md#mac-bridge). The Mac initiates the connection to the phone. |
 
-When running the `.exe`, a UAC prompt appears once to add scoped firewall Allow rules (TCP 8765 + UDP 8766). Accept it.
-
-**Build `.exe`:**
-```bat
-builds\windows\build_windows_exe.bat
-```
-Produces `DeckBridgeAgent.exe` at the repo root. No Python required to run it.
-
----
-
-## HTTP API
-
-| Method | Path | Notes |
-|---|---|---|
-| GET | `/health` | `agent_os` (`darwin` / `windows`), pairing status, discovery counters |
-| POST | `/action` | `combo`, `media`, `text`, `key`. Requires `X-DeckBridge-Pair-Token` when paired |
-| POST | `/v1/pairing/sessions` | Phone starts pairing |
-| GET | `/v1/pairing/sessions/{id}` | Phone polls status |
-| POST | `/v1/pairing/host/respond` | Operator approves/rejects |
-
-### Action types
-
-| `type` | Fields | Behaviour |
-|---|---|---|
-| `combo` | `keys: string[]` | Modifier + key chord (e.g. `["ctrl","c"]`) |
-| `media` | `action: string` | `vol_up/down`, `mute`, `play_pause`, `next/prev_track` |
-| `text` | `text: string` | Unicode typing (max 4000 chars) |
-| `key` | `key: string` | Single key: `enter`, `escape`, `tab`, `space`, `backspace`, `delete` |
-| `audio_output_select` | `uid: string` | Switch macOS audio output (macOS only) |
-
----
-
-## Console operator menu
-
-Type a letter + Enter while `server.py` is running:
-
-`h` help · `s` status · `p` pairing block · `a` approve · `r` reject · `u` unpair · `z` QR link · `q` quit
-
----
-
-## Mac Bridge (macOS — corporate VPN)
-
-For Macs behind GlobalProtect/CrowdStrike (all inbound TCP blocked), `mac_bridge_client.py` reverses the connection: the Mac connects **outbound** to Android's server (port 8767). Transport priority: ADB forward → saved IP → Tailscale → UDP broadcast.
-
----
-
-## State & environment
-
-State in `~/.deckbridge/` (override: `DECKBRIDGE_STATE_DIR`). Key env vars: `DECKBRIDGE_SKIP_FIREWALL`, `DECKBRIDGE_NO_CONSOLE_MENU`, `DECKBRIDGE_HTTP_TRACE`, `DECKBRIDGE_DEBUG`.
-
----
-
-## Changelog
-
-[`CHANGELOG.md`](CHANGELOG.md) · [Releases](https://github.com/JUANES545/DeckBridgeAgent/releases)
+For source builds, protocol details and test requirements, see the [developer guide](DEVELOPMENT.md).
