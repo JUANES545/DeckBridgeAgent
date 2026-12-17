@@ -157,6 +157,17 @@ class TestCheckOnce:
 
 class TestDismiss:
 
+    def test_dismiss_only_hides_the_matching_release(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(update_checker, "_STATE_FILE", tmp_path / "update_state.json")
+        monkeypatch.setattr(update_checker, "_latest_version", "2.0.0")
+        monkeypatch.setattr(update_checker, "_update_available", True)
+        update_checker.dismiss_version("1.9.0")
+        assert update_checker.get_update_state()["update_available"]
+        update_checker.dismiss_version("2.0.0")
+        assert update_checker.get_update_state() == {
+            "latest_version": "2.0.0", "update_available": False, "download_url": None,
+        }
+
     def test_write_and_read_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
             original = update_checker._STATE_FILE

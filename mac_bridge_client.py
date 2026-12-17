@@ -407,6 +407,7 @@ def _bridge_loop(
                 # as soon as the Android app (re)starts the bridge server.
                 adb_present = _adb_connected_device() is not None
                 effective_max = RECONNECT_MAX_ADB_S if adb_present else RECONNECT_MAX_S
+                backoff = min(backoff, effective_max)
                 _log.info(
                     "mac_bridge: Android bridge not reachable "
                     "(adb_present=%s). Retry in %ds.",

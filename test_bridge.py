@@ -12,28 +12,27 @@ Scenarios:
 
   Mac agent — transport resolution (controlled mocks):
     M1  ADB path succeeds, serial persisted to config
-    M2  ADB device present but Android server down → falls through to config file
+    M2  Verify the saved ADB serial
     M3  Config file with valid IP → connects without ADB
     M4  Config file with stale IP → falls through to Tailscale
-    M5  Tailscale mock returns Android peer → connects, IP persisted
+    M5  Tailscale mock returns Android peer → connects, Tailscale IP persisted separately
     M6  All transports fail → returns None
     M7  Backoff is short when ADB device is present, long when absent
 
   Persistence & config:
     P1  _write_bridge_config merges fields (does not overwrite existing keys)
     P2  After ADB success, last_adb_serial saved to config
-    P3  After Tailscale success, android_ip saved to config
+    P3  After UDP discovery, android_ip saved to config
 
 Run:
-    cd DeckBridgeMacAgent
-    python3 test_bridge.py
+    python3 test_bridge.py --host-only   # macOS, simulated ADB
+    ANDROID_SERIAL=<serial> python3 test_bridge.py  # includes Android lifecycle
 """
 from __future__ import annotations
 
+import argparse
 import json
 import os
-import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -44,7 +43,7 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Optional
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch
 
 # ── Colour helpers ────────────────────────────────────────────────────────────
 GREEN = "\033[0;32m"
@@ -70,7 +69,7 @@ def _section(title: str) -> None:
     print(f"{BOLD}{CYAN}{'─'*54}{RESET}")
 
 # ── ADB helpers ───────────────────────────────────────────────────────────────
-DEVICE_SERIAL = "RF8N739C9SJ"
+DEVICE_SERIAL = os.environ.get("ANDROID_SERIAL", "")
 BRIDGE_PORT   = 8767
 ADB = ["adb", "-s", DEVICE_SERIAL]
 
@@ -130,8 +129,8 @@ class _FakeAndroidHandler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
 
-def _start_fake_server(port: int) -> HTTPServer:
-    srv = HTTPServer(("127.0.0.1", port), _FakeAndroidHandler)
+def _start_fake_server() -> HTTPServer:
+    srv = HTTPServer(("127.0.0.1", 0), _FakeAndroidHandler)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
     return srv
@@ -259,9 +258,7 @@ def run_mac_agent_tests():
         m._PAIRED_DEVICE_JSON  = token_path
 
         try:
-            # M1 — ADB path: real device + real server ────────────────────────
-            # Port 8767 is up on the Android (from A-tests above).
-            adb("forward", f"tcp:{BRIDGE_PORT}", f"tcp:{BRIDGE_PORT}")
+            # M1 — the resolver sets up the forward.
             config_path.unlink(missing_ok=True)
             url = m._resolve_base_url(None)
             if url == f"http://127.0.0.1:{BRIDGE_PORT}":
@@ -278,8 +275,8 @@ def run_mac_agent_tests():
                 _fail("M2  last_adb_serial persisted", f"config={cfg}")
 
             # M3 — config file path: fake server on a free port ───────────────
-            free_port = _free_port()
-            fake_srv = _start_fake_server(free_port)
+            fake_srv = _start_fake_server()
+            free_port = fake_srv.server_port
             config_path.write_text(json.dumps(
                 {"android_ip": "127.0.0.1", "android_port": free_port}
             ))
@@ -287,6 +284,7 @@ def run_mac_agent_tests():
             with patch.object(m, "_adb_connected_device", return_value=None):
                 url3 = m._resolve_base_url(None)
             fake_srv.shutdown()
+            fake_srv.server_close()
             if url3 == f"http://127.0.0.1:{free_port}":
                 _pass("M3  config file path connects to saved IP")
             else:
@@ -296,7 +294,8 @@ def run_mac_agent_tests():
             config_path.write_text(json.dumps(
                 {"android_ip": "192.0.2.1", "android_port": 9999}  # unreachable RFC5737
             ))
-            with patch.object(m, "_adb_connected_device", return_value=None), \
+            with patch.object(m, "_health_ok", return_value=False), \
+                 patch.object(m, "_adb_connected_device", return_value=None), \
                  patch.object(m, "_tailscale_android_ip", return_value=None), \
                  patch.object(m, "_udp_discover_android", return_value=None):
                 url4 = m._resolve_base_url(None)
@@ -306,8 +305,8 @@ def run_mac_agent_tests():
                 _fail("M4  stale config IP → None", f"url={url4}")
 
             # M5 — Tailscale mock: Android peer found ─────────────────────────
-            free_port5 = _free_port()
-            fake_srv5 = _start_fake_server(free_port5)
+            fake_srv5 = _start_fake_server()
+            free_port5 = fake_srv5.server_port
             ts_ip = "127.0.0.1"  # use localhost as the fake Tailscale IP
             config_path.unlink(missing_ok=True)
             with patch.object(m, "_adb_connected_device", return_value=None), \
@@ -315,6 +314,7 @@ def run_mac_agent_tests():
                  patch.object(m, "BRIDGE_PORT", free_port5):
                 url5 = m._resolve_base_url(None)
             fake_srv5.shutdown()
+            fake_srv5.server_close()
             if url5 == f"http://{ts_ip}:{free_port5}":
                 _pass("M5  Tailscale path connects to Android peer IP")
             else:
@@ -322,7 +322,7 @@ def run_mac_agent_tests():
 
             # M5b — Tailscale IP persisted to config ──────────────────────────
             cfg5 = m._read_bridge_config()
-            if cfg5.get("android_ip") == ts_ip:
+            if cfg5.get("tailscale_ip") == ts_ip and "android_ip" not in cfg5:
                 _pass("M5b Tailscale IP persisted to config after success")
             else:
                 _fail("M5b Tailscale IP persisted", f"config={cfg5}")
@@ -339,32 +339,21 @@ def run_mac_agent_tests():
                 _fail("M6  all transports fail → None", f"url={url6}")
 
             # M7 — backoff cap: ADB present → RECONNECT_MAX_ADB_S ─────────────
-            from unittest.mock import patch as _patch
             wait_calls = []
             stop = threading.Event()
 
             def fake_wait(secs):
                 wait_calls.append(secs)
-                if len(wait_calls) >= 2:
+                if len(wait_calls) >= 5:
                     stop.set()
 
             with patch.object(m, "_resolve_base_url", return_value=None), \
-                 patch.object(m, "_adb_connected_device", return_value="fake_device"), \
-                 patch.object(stop, "wait", side_effect=fake_wait), \
-                 patch.object(m, "_health_ok", return_value=False):
-                try:
-                    # Run a few iterations manually
-                    backoff = m.RECONNECT_BASE_S
-                    for _ in range(4):
-                        adb_present = True
-                        effective_max = m.RECONNECT_MAX_ADB_S if adb_present else m.RECONNECT_MAX_S
-                        wait_calls.append(backoff)
-                        backoff = min(backoff * 2, effective_max)
-                except Exception:
-                    pass
+                 patch.object(m, "_adb_connected_device", side_effect=[None, None, None, "phone", "phone"]), \
+                 patch.object(stop, "wait", side_effect=fake_wait):
+                m._bridge_loop(lambda action: None, stop)
 
-            max_seen = max(wait_calls) if wait_calls else 0
-            if max_seen <= m.RECONNECT_MAX_ADB_S:
+            max_seen = max(wait_calls[-2:])
+            if wait_calls[2] > m.RECONNECT_MAX_ADB_S and max_seen <= m.RECONNECT_MAX_ADB_S:
                 _pass("M7  backoff capped at RECONNECT_MAX_ADB_S when ADB present",
                       f"max={max_seen}s ≤ {m.RECONNECT_MAX_ADB_S}s")
             else:
@@ -410,8 +399,7 @@ def run_persistence_tests():
 
             # P2 — ADB success → last_adb_serial written ──────────────────────
             config_path.unlink(missing_ok=True)
-            adb("forward", f"tcp:{BRIDGE_PORT}", f"tcp:{BRIDGE_PORT}")
-            url = m._resolve_base_url(None)
+            m._resolve_base_url(None)
             cfg2 = m._read_bridge_config()
             if cfg2.get("last_adb_serial"):
                 _pass("P2  ADB success → last_adb_serial written",
@@ -420,22 +408,17 @@ def run_persistence_tests():
                 _fail("P2  ADB success → last_adb_serial written", f"config={cfg2}")
 
             # P3 — UDP discovery success → android_ip written ─────────────────
-            free_port = _free_port()
-            fake_srv = _start_fake_server(free_port)
             config_path.unlink(missing_ok=True)
 
             def fake_udp_discover():
-                return f"http://192.168.99.1:{free_port}"
+                return f"http://192.168.99.1:{m.BRIDGE_PORT}"
 
             with patch.object(m, "_adb_connected_device", return_value=None), \
                  patch.object(m, "_tailscale_android_ip", return_value=None), \
                  patch.object(m, "_udp_discover_android", side_effect=fake_udp_discover), \
-                 patch.object(m, "BRIDGE_PORT", free_port):
-                # health check will hit the fake server
-                with patch.object(m, "_health_ok", return_value=True):
-                    m._resolve_base_url(None)
+                 patch.object(m, "_health_ok", return_value=True):
+                m._resolve_base_url(None)
 
-            fake_srv.shutdown()
             cfg3 = m._read_bridge_config()
             if cfg3.get("android_ip") == "192.168.99.1":
                 _pass("P3  UDP discovery success → android_ip persisted to config")
@@ -471,14 +454,6 @@ def run_tailscale_tests():
             os.environ["PATH"] = old_path
 
 
-# ── Utility ───────────────────────────────────────────────────────────────────
-
-def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
@@ -486,9 +461,29 @@ def main():
     print("  DeckBridge Bridge Connection — Test Suite")
     print(f"{'═'*54}{RESET}")
 
-    run_android_tests()
-    run_mac_agent_tests()
-    run_persistence_tests()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host-only", action="store_true", help="Simulate USB and omit physical Android lifecycle tests")
+    args = parser.parse_args()
+    if args.host_only:
+        import mac_bridge_client as m
+        srv = _start_fake_server()
+        try:
+            with patch.object(sys.modules[__name__], "DEVICE_SERIAL", "test-phone"), \
+                 patch.object(sys.modules[__name__], "BRIDGE_PORT", srv.server_port), \
+                 patch.object(m, "BRIDGE_PORT", srv.server_port), \
+                 patch.object(m, "_adb_connected_device", return_value="test-phone"), \
+                 patch.object(m, "_adb_setup_forward", return_value=True):
+                run_mac_agent_tests()
+                run_persistence_tests()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+    else:
+        if not DEVICE_SERIAL:
+            parser.error("Set ANDROID_SERIAL for the physical device or use --host-only")
+        run_android_tests()
+        run_mac_agent_tests()
+        run_persistence_tests()
     run_tailscale_tests()
 
     # ── Summary ───────────────────────────────────────────────────────────────

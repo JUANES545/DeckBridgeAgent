@@ -15,6 +15,7 @@ import logging
 import threading
 import time
 import urllib.request
+from functools import cache
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -27,7 +28,7 @@ _STATE_FILE = Path.home() / ".deckbridge" / "update_state.json"
 _CHECK_DELAY_S = 30        # wait after startup before first check
 _CHECK_INTERVAL_S = 86_400  # 24 h between subsequent checks
 
-# Module-level state — read by /api/status without locks (written only from bg thread)
+# The background checker and desktop dismissal handlers share this state.
 _latest_version: Optional[str] = None
 _update_available: bool = False
 _download_url: str = _RELEASES_URL
@@ -59,6 +60,13 @@ def _read_current_version() -> str:
         except Exception:
             continue
     return "0.0.0"
+
+
+@cache
+def ui_version() -> str:
+    """The installed version does not change during a running desktop session."""
+    version = _read_current_version()
+    return "—" if version == "0.0.0" else version
 
 
 def _read_dismissed() -> str:
@@ -124,6 +132,7 @@ def _check_once(on_update: Callable[[str, str], None]) -> None:
 
     dismissed = _read_dismissed()
     if dismissed and _parse_version(dismissed) >= _parse_version(latest):
+        _update_available = False
         _LOG.info("update: v%s available but user already dismissed it", latest)
         return
 
@@ -157,7 +166,10 @@ def start_update_checker(on_update: Callable[[str, str], None]) -> None:
 
 def dismiss_version(version: str) -> None:
     """Persist dismissal so the notification won't reappear for this version."""
+    global _update_available
     _write_dismissed(version)
+    if version == _latest_version:
+        _update_available = False
     _LOG.info("update: dismissed v%s", version)
 
 
