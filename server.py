@@ -298,11 +298,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
         super().log_message(format, *args)
 
-    def send_json(self, code: int, body: dict[str, Any]) -> None:
+    def send_json(self, code: int, body: dict[str, Any], *, close: bool = False) -> None:
         raw = json.dumps(body).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        if close:
+            self.send_header("Connection", "close")
         self.end_headers()
         self.wfile.write(raw)
 
@@ -691,8 +693,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if self.server.pairing_only:
-            self.close_connection = True
-            self.send_json(403, {"ok": False, "error": "actions_disabled"})
+            self.send_json(403, {"ok": False, "error": "actions_disabled"}, close=True)
             return
 
         data = _read_json_body(self)

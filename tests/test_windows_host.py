@@ -70,6 +70,8 @@ def test_pairing_console_is_temporary_and_never_dispatches_actions(monkeypatch, 
             conn.request("POST", "/action", "{}")
             response = conn.getresponse()
             assert response.status == 403
+            assert response.getheader("Connection") == "close"
+            assert response.will_close
             assert json.load(response)["error"] == "actions_disabled"
         finally:
             conn.close()
