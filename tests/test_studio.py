@@ -97,6 +97,35 @@ def test_integration_rejects_non_tailnet_and_real_actions(tmp_path):
             host.dispatch({"type": "media", "action": "vol_up"})
 
 
+def test_private_invitation_is_test_only_and_removed_after_pair(tmp_path):
+    folder = tmp_path / "isolated"
+    folder.mkdir()
+    studio.restrict_test_folder(folder)
+    with studio.StudioServer(("127.0.0.1", 0), folder) as host:
+        with pytest.raises(PermissionError):
+            host.test_invitation()
+        host.peer = "127.0.0.1"
+        path = host.test_invitation()
+        if sys.platform != "win32":
+            assert path.stat().st_mode & 0o077 == 0
+        invitation = parse_qs(urlparse(path.read_text()).query)["invite"][0]
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cafile=str(folder / "identity.pem"))
+        conn = HTTPSConnection(*host.server_address, context=context, timeout=5)
+        thread = threading.Thread(target=host.serve_forever, daemon=True)
+        thread.start()
+        try:
+            conn.request("POST", "/studio/v1/pair", json.dumps({
+                "invite": invitation, "mobile_device_id": "test", "mobile_display_name": "Android",
+            }))
+            assert conn.getresponse().status == 200
+            assert not path.exists()
+        finally:
+            conn.close()
+            host.shutdown()
+            thread.join()
+
+
 def test_tailnet_requires_local_ip_and_online_android_peer(monkeypatch):
     peer = {"TailscaleIPs": ["100.64.1.2"], "OS": "android", "Online": True}
     status = {"BackendState": "Running", "Self": {"TailscaleIPs": ["100.64.1.1"]}, "Peer": {"device": peer}}

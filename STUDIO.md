@@ -41,7 +41,7 @@ Use an absolute local `.exe` or `.app` path, such as `/System/Applications/TextE
 
 Select **Share profile…**, choose a reviewed `.deckbridge` file and confirm the snapshot. In the console, `share` reads `draft.deckbridge` in the Studio directory; type `SHARE` to approve. Check the profile contents first, including any literal text. Only the currently paired phone may download the snapshot. Editing the draft does not update it. **Withdraw**, `withdraw`, forgetting the phone or exiting Studio stops further downloads. Android must preview and confirm import; downloading never executes the deck.
 
-The editor accepts the Android v1 UTF-8 exchange format (up to 1 MiB, deck schema 4): 1–10 pages, a complete 1–6 by 1–6 grid per page and exactly three knobs in top/middle/bottom order. Controls use consecutive zero-based indices and globally unique IDs. Only catalog intents for media, combos, keys, navigation, no-op and literal text are accepted. Unsupported fields are rejected rather than silently dropped.
+The editor accepts the Android v1 UTF-8 exchange format (up to 1 MiB, deck schema 4): 1–10 named or unnamed pages, a complete 1–6 by 1–6 grid per page and exactly three knobs in top/middle/bottom order. Controls use consecutive zero-based indices and globally unique IDs. Only catalog intents for media, combos, keys, navigation, no-op and literal text are accepted. Style, PNG backgrounds (up to 1280 px), button icons (up to 256 px), colors and tap/double/long sequences survive editing. Android runs sequences. Unsupported fields are rejected rather than silently dropped.
 
 ## Optional MCP stdio
 
@@ -73,3 +73,5 @@ On transport interruption, reuse the same UUID and action. Studio records a rece
 ## Isolated phone integration
 
 With both devices online, `python studio.py --window --host <desktop-tailnet-ip> --test-peer <phone-tailnet-ip>` checks the local Tailscale client's device list and accepts only that Android peer. The temporary listener uses a fresh identity and normal QR pairing. It accepts only `{"type":"test_echo"}` as an action. It cannot launch applications, type or change the volume. Closing the window discards the test pairing. No device is contacted by the test suite.
+
+For a private integration handoff, omit `--window` and type `invite-file` at the console. Studio shows only a local filename inside the user-restricted temporary directory. The URI is single-use; the file expires after 120 seconds or on redemption. Never paste its contents into messages, logs or command arguments.

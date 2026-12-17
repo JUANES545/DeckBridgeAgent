@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import ipaddress
 import json
 import logging
+import os
 import ssl
 import subprocess
 import tempfile
@@ -19,6 +21,20 @@ from studio_state import StudioState, identity, state_dir
 
 BASE = "/studio/v1"
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
+
+
+def restrict_test_folder(folder: Path) -> None:
+    if os.name != "nt":
+        folder.chmod(0o700)
+        return
+    system = Path(os.environ["SystemRoot"]) / "System32"
+    result = subprocess.run([system / "whoami.exe", "/user", "/fo", "csv", "/nh"],
+                            capture_output=True, check=True, timeout=5)
+    sid = next(csv.reader([result.stdout.decode("ascii", "replace")]))[-1]
+    if not sid.startswith("S-1-"):
+        raise ValueError("Cannot establish the local user SID")
+    subprocess.run([system / "icacls.exe", folder, "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
+                   check=True, capture_output=True, timeout=5)
 
 
 class StudioServer(ThreadingHTTPServer):
@@ -65,6 +81,29 @@ class StudioServer(ThreadingHTTPServer):
             if not self.state.paired():
                 raise ValueError("Pair a phone first")
             self.state.config = raw
+
+    def test_invitation(self) -> Path:
+        if not self.peer:
+            raise PermissionError("Only available for an isolated test peer")
+        path = self.folder / "invite.uri"
+        with self.state.lock:
+            path.unlink(missing_ok=True)
+            uri = self.state.invite(*self.server_address)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+            with os.fdopen(os.open(path, flags, 0o600), "w", encoding="ascii") as file:
+                file.write(uri)
+            invitation = self.state.invitation
+
+        def expire():
+            with self.state.lock:
+                if self.state.invitation is invitation:
+                    self.state.invitation = None
+                    path.unlink(missing_ok=True)
+
+        timer = threading.Timer(120, expire)
+        timer.daemon = True
+        timer.start()
+        return path
 
 
 class StudioHandler(BaseHTTPRequestHandler):
@@ -127,6 +166,8 @@ class StudioHandler(BaseHTTPRequestHandler):
             token = state.pair(data)
             if token is None:
                 return self.reply(403, {"ok": False, "error": "invalid_invite"})
+            if self.server.peer:
+                (self.server.folder / "invite.uri").unlink(missing_ok=True)
             return self.reply(200, {"ok": True, "token": token, "host_id": state.host_id})
         with state.lock:
             if not self.authenticated():
@@ -141,12 +182,18 @@ def console(host: StudioServer) -> None:
     state = host.state
     print(f"Studio HTTPS {host.server_address} | Host SHA-256: {state.host_id}")
     print("pair | forget | share | withdraw | quit")
+    if host.peer:
+        print("Test peer only: invite-file creates a private invitation for 120 seconds.")
     while True:
         try:
             cmd = input("Studio> ").strip()
             if cmd == "quit":
                 return
-            if cmd == "pair":
+            if cmd == "invite-file" and host.peer:
+                print("Private URI file:", host.test_invitation())
+            elif cmd == "pair":
+                if host.peer:
+                    (host.folder / "invite.uri").unlink(missing_ok=True)
                 uri = state.invite(*host.server_address)
                 if not print_pairing_qr_to_stdout(uri):
                     state.invitation = None
@@ -207,6 +254,7 @@ def main(argv=None, *, window=False):
     if args.test_peer is not None:
         check_tailnet(args.host, args.test_peer)
         with tempfile.TemporaryDirectory(prefix="deckbridge-studio-") as tmp:
+            restrict_test_folder(Path(tmp))
             serve(args.host, Path(tmp), args.test_peer, window or args.window)
     else:
         serve(args.host, state_dir(), None, window or args.window)
