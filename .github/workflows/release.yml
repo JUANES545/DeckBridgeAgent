@@ -200,7 +200,7 @@ jobs:
       - name: Verify installer metadata
         run: |
           $file = Get-Item "DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe"
-          if ($file.Length -eq 0 -or $file.VersionInfo.ProductVersion -ne '${{ steps.ver.outputs.VERSION }}') {
+          if ($file.Length -eq 0 -or $file.VersionInfo.ProductVersion.TrimEnd() -ne '${{ steps.ver.outputs.VERSION }}') {
             throw "Missing installer data or incorrect product version: $($file.VersionInfo.ProductVersion)"
           }
 
