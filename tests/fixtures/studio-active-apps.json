@@ -1,0 +1,8 @@
+[
+  {"template":"VS Code","process":"Code.exe","windows":"code.exe","darwin":"com.microsoft.VSCode"},
+  {"template":"OBS","process":"obs64.exe","windows":"obs64.exe","darwin":"com.obsproject.obs-studio"},
+  {"template":"Spotify","process":"Spotify.exe","windows":"spotify.exe","darwin":"com.spotify.client"},
+  {"template":"Discord","process":"Discord.exe","windows":"discord.exe","darwin":"com.hnc.Discord"},
+  {"template":"Premiere","process":"Adobe Premiere Pro.exe","windows":"adobe premiere pro.exe","darwin":"com.adobe.PremierePro"},
+  {"template":"Games","process":"ExampleGame.exe","windows":"examplegame.exe","darwin":"org.example.Game"}
+]

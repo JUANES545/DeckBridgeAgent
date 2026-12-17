@@ -37,6 +37,8 @@ Use an absolute local `.exe` or `.app` path, such as `/System/Applications/TextE
 
 `active_app` defaults to `false`. Opting in exposes only the lower-case Windows process basename or macOS bundle ID, not the window title or executable path. Windows playback status depends on an active system media session. macOS reports `null` without a supported playback source. Missing devices or permissions also yield `null`; clients should disable unavailable controls.
 
+Android binds the exact reported identifier to a profile only when the user chooses it. The [six template examples](tests/fixtures/studio-active-apps.json) are simulated CI inputs, not a lookup table or an installation check. In particular, Games uses a fictional example, not a catch-all. The [sequence fixture](tests/fixtures/studio-sequence.json) exercises three independent permissions: importing the deck grants none, MCP needs explicit local action entries, and launch/OBS commands also need matching local targets. CI mocks the OS effects. Android controls whether a gesture is enabled and when each step runs.
+
 ## Share a deck
 
 Select **Compartir perfil…**, choose a reviewed `.deckbridge` file and confirm the snapshot. In the console, `share` reads `draft.deckbridge` in the Studio directory; type `SHARE` to approve. Check the profile contents first, including any literal text. Only the currently paired phone may download the snapshot. Editing the draft does not update it. **Retirar**, `withdraw`, forgetting the phone or exiting Studio stops further downloads. Android must preview and confirm import; downloading never executes the deck.

@@ -5,6 +5,7 @@ import sys
 import threading
 import uuid
 from http.client import HTTPSConnection
+from pathlib import Path
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlparse
 
@@ -174,6 +175,41 @@ def test_platform_status_does_not_request_foreground_without_opt_in(monkeypatch)
     foreground.assert_not_called()
     assert result["volume"] is None and "volume_set" not in result["capabilities"]
     assert desktop.status({"active_app": True})["active_app"] == "test.app"
+
+
+@pytest.mark.skipif(sys.platform not in ("darwin", "win32"), reason="Native desktop adapters")
+@pytest.mark.parametrize("sample", json.loads(
+    (Path(__file__).parent / "fixtures" / "studio-active-apps.json").read_bytes()
+), ids=lambda item: item["template"])
+def test_native_active_app_identifier_is_dynamic_and_opt_in(sample, monkeypatch):
+    monkeypatch.setattr(desktop, "volume", lambda: None)
+    monkeypatch.setattr(desktop, "playback", lambda: None)
+    monkeypatch.setattr(desktop, "keyboard_available", lambda: False)
+    if sys.platform == "win32":
+        import psutil
+        user = Mock()
+        user.GetForegroundWindow.return_value = 42
+        def set_pid(handle, ptr):
+            desktop.ctypes.cast(ptr, desktop.ctypes.POINTER(desktop.ctypes.c_ulong))[0] = 17
+        user.GetWindowThreadProcessId.side_effect = set_pid
+        monkeypatch.setattr(desktop.ctypes.windll, "user32", user)
+        lookup = Mock()
+        lookup.return_value.name.return_value = "C:\\Sample\\" + sample["process"]
+        monkeypatch.setattr(psutil, "Process", lookup)
+        expected = sample["windows"]
+    else:
+        appkit = Mock()
+        lookup = appkit.NSWorkspace.sharedWorkspace.return_value.frontmostApplication
+        lookup.return_value.bundleIdentifier.return_value = sample["darwin"]
+        monkeypatch.setitem(sys.modules, "AppKit", appkit)
+        expected = sample["darwin"]
+    assert desktop.status({})["active_app"] is None
+    assert desktop.status({"active_app": True}, integration=True)["active_app"] is None
+    lookup.assert_not_called()
+    snapshot = desktop.status({"active_app": True})
+    assert snapshot["active_app"] == expected
+    assert "active_app" in snapshot["capabilities"]
+    lookup.assert_called_once()
 
 
 def test_dispatch_enforces_local_targets_and_integer_volume(monkeypatch):
