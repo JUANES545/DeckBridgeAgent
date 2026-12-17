@@ -147,6 +147,23 @@ def test_studio_entry_does_not_start_legacy_services(monkeypatch):
     start.assert_called_once_with(["--host", "127.0.0.1"], window=True)
 
 
+@pytest.mark.parametrize("arguments", [[], ["--studio"]])
+def test_installed_picker_starts_no_listener_by_default(monkeypatch, arguments):
+    import server
+    import studio_window
+    picker = Mock(return_value=False)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "argv", ["DeckBridge", *arguments])
+    monkeypatch.setattr(studio_window, "launch", picker)
+    never = Mock(side_effect=AssertionError("unexpected service startup"))
+    monkeypatch.setattr(studio, "serve", never)
+    monkeypatch.setattr(server, "_maybe_prompt_windows_firewall_inbound", never)
+    monkeypatch.setattr(server, "start_discovery_responder", never)
+    server.main()
+    picker.assert_called_once_with(allow_legacy=not arguments)
+    never.assert_not_called()
+
+
 def test_platform_status_does_not_request_foreground_without_opt_in(monkeypatch):
     foreground = Mock(return_value="test.app")
     monkeypatch.setattr(desktop, "active_app", foreground)

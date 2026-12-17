@@ -4,10 +4,10 @@ Studio is an opt-in desktop mode for a compatible [Android client](https://githu
 
 ## Pair on a LAN or Tailscale
 
-1. Follow the [Python setup](DEVELOPMENT.md#quick-start) for this branch. Instead of starting the legacy server, run `python server.py --studio --host <computer-ipv4>`. For a console, run `python studio.py --host <computer-ipv4>`. The same `--studio --host` arguments work with this branch's packaged executable.
+1. Launch the installed Windows or macOS build from this branch. The mode picker starts offline, including at login. Enter your computer's IPv4 address and choose **Activar Studio**. The explicit **Usar LAN clásica (HTTP)…** option is for older clients and requires confirmation. A Studio error never starts HTTP. For [source builds](DEVELOPMENT.md#quick-start), run `python server.py --studio --host <computer-ipv4>` for the window or `python studio.py --host <computer-ipv4>` for a console. The packaged executable also accepts `--studio --host <computer-ipv4>` for direct activation.
 2. Choose a specific private address on the computer. For Tailscale, connect both devices to the same tailnet and use the computer's stable `100.x` address. Your network policy must permit TCP `8768`. Studio does not start ADB, broadcast discovery, change routes or modify firewall rules.
-3. Select **Pair phone** (`pair` in the console). Scan the QR privately within two minutes. The invitation authorizes the first phone that redeems it. A new invitation replaces the previous one. Never share screenshots or terminal history containing an invitation.
-4. Confirm the address and fingerprint on Android. If either changes, stop and check the computer. Use **Forget phone** (`forget`, then `REVOKE`) to revoke the phone and withdraw its profile. Closing Studio stops the listener but retains the pairing.
+3. Select **Vincular** (`pair` in the console). Scan the QR privately within two minutes. The invitation authorizes the first phone that redeems it. A new invitation replaces the previous one. Never share screenshots or terminal history containing an invitation.
+4. Confirm the address and fingerprint on Android. If either changes, stop and check the computer. **Vinculado** indicates a saved pairing, not continuous connectivity. Use **Olvidar** (`forget`, then `REVOKE`) to revoke the phone and withdraw its profile. **Detener Studio** or closing the window stops the listener but retains the pairing.
 
 The local state directory is `~/.deckbridge/studio` or `<DECKBRIDGE_STATE_DIR>/studio`. Keep it private to your OS account. `identity.pem` holds the private key and certificate. `studio.sqlite3` stores a verifier, not the phone's bearer token, and durable action receipts. A certificate has one IPv4 SAN. To use another IP, choose a separate state directory and pair again. Do not copy pairing files or modify the OS trust store.
 
@@ -39,13 +39,15 @@ Use an absolute local `.exe` or `.app` path, such as `/System/Applications/TextE
 
 ## Share a deck
 
-Select **Share profile…**, choose a reviewed `.deckbridge` file and confirm the snapshot. In the console, `share` reads `draft.deckbridge` in the Studio directory; type `SHARE` to approve. Check the profile contents first, including any literal text. Only the currently paired phone may download the snapshot. Editing the draft does not update it. **Withdraw**, `withdraw`, forgetting the phone or exiting Studio stops further downloads. Android must preview and confirm import; downloading never executes the deck.
+Select **Compartir perfil…**, choose a reviewed `.deckbridge` file and confirm the snapshot. In the console, `share` reads `draft.deckbridge` in the Studio directory; type `SHARE` to approve. Check the profile contents first, including any literal text. Only the currently paired phone may download the snapshot. Editing the draft does not update it. **Retirar**, `withdraw`, forgetting the phone or exiting Studio stops further downloads. Android must preview and confirm import; downloading never executes the deck.
 
 The editor accepts the Android v1 UTF-8 exchange format (up to 1 MiB, deck schema 4): 1–10 named or unnamed pages, a complete 1–6 by 1–6 grid per page and exactly three knobs in top/middle/bottom order. Controls use consecutive zero-based indices and globally unique IDs. Only catalog intents for media, combos, keys, navigation, no-op and literal text are accepted. Style, PNG backgrounds (up to 1280 px), button icons (up to 256 px), colors and tap/double/long sequences survive editing. Android runs sequences. Unsupported fields are rejected rather than silently dropped.
 
 ## Optional MCP stdio
 
 Studio never installs or registers an MCP server. For an explicitly configured development environment, `requirements-mcp.txt` declares the optional SDK. A trusted local client can run `python studio_mcp.py` over stdio. Keep the state directory and OS account consistent with Studio. Do not expose stdio over a network bridge.
+
+The optional editor runs from source, separate from the desktop binary. In a dedicated virtual environment, run `python -m pip install -r requirements-mcp.txt`. For this workspace only, select the virtual environment's Python executable as your client's stdio command and the absolute path to `studio_mcp.py` as its only argument. Start with `desktop_status`, then `create_profile` and `read_profile`. Stop the client to close stdio. No global registration or network port is required.
 
 | Tool | Input and effect |
 | --- | --- |

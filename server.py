@@ -972,6 +972,14 @@ def _run_loopback_test() -> None:
 
 def main() -> None:
     global _single_instance_mutex
+    if sys.argv[1:] == ["--studio-check"]:
+        from studio_window import check_bundle
+        check_bundle()
+        return
+    if getattr(sys, "frozen", False) and (len(sys.argv) == 1 or sys.argv[1:] == ["--studio"]):
+        from studio_window import launch
+        if not launch(allow_legacy=len(sys.argv) == 1):
+            return
     if sys.argv[1:2] == ["--studio"]:
         from studio import main as studio_main
         studio_main(sys.argv[2:], window=True)

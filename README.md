@@ -21,9 +21,11 @@ https://github.com/user-attachments/assets/c0245fab-afc5-4aa8-a64e-263c72684ed2
 
 You don't need Python for either download.
 
-**Studio preview (source branch only):** [Pair over pinned HTTPS](STUDIO.md) on a private LAN or directly over Tailscale. Studio runs separately from the legacy LAN agent. The guide covers local app approvals, sharing a deck with Android and optional MCP tools.
+**Studio preview (builds from this branch):** Launch DeckBridge, enter this computer's LAN or Tailscale IPv4 address and choose **Activar Studio**. No listener starts until you choose a mode. Select **Vincular** to pair over HTTPS or **Detener Studio** to stop. [Studio guide](STUDIO.md) covers local approvals, sharing a deck with Android and optional MCP tools. The latest public release may not include this preview.
 
 ## Connect your phone
+
+For legacy clients, choose **Usar LAN clásica (HTTP)…** in preview builds. The following steps refer to that mode.
 
 1. Connect both devices to the same trusted network. Open the agent and note its IPv4 address and port.
 2. In DeckBridge on Android, choose your computer and the LAN connection. If discovery doesn't find it, enter the address and port shown by the agent (default `8765`).

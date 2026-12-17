@@ -230,14 +230,14 @@ def check_tailnet(address: str, peer: str) -> None:
         raise ValueError("The requested Android peer is not online in this tailnet")
 
 
-def serve(address, folder, peer, window):
+def serve(address, folder, peer, window, owner=None):
     with StudioServer((address, 8768), folder, peer=peer) as host:
         worker = threading.Thread(target=host.serve_forever, daemon=True)
         worker.start()
         try:
             if window:
                 from studio_window import show
-                show(host)
+                show(host, owner)
             else:
                 console(host)
         finally:

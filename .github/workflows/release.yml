@@ -98,6 +98,10 @@ jobs:
           codesign --force --deep --sign - dist/DeckBridge.app
           chmod -R 755 dist/DeckBridge.app
 
+      - name: Check Studio inside the signed app
+        timeout-minutes: 2
+        run: dist/DeckBridge.app/Contents/MacOS/DeckBridge --studio-check
+
       - name: Install create-dmg
         run: brew install create-dmg
 
@@ -191,6 +195,12 @@ jobs:
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y
+
+      - name: Check Studio inside the Windows executable
+        timeout-minutes: 2
+        run: |
+          $check = Start-Process -FilePath .\dist\DeckBridge\DeckBridge.exe -ArgumentList '--studio-check' -PassThru -Wait
+          if ($check.ExitCode -ne 0) { throw "Studio bundle check failed: $($check.ExitCode)" }
 
       - name: Patch version in .iss
         shell: bash
