@@ -25,6 +25,7 @@ GESTURES = {"rotateCcw", "rotateCw", "press"}
 ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 PNG = "data:image/png;base64,"
 STEP_IDS = {"deck.intent." + name for kind in ("media", "key", "combo") for name in INTENTS[kind]}
+STUDIO_FIELDS = {"studio.app_launch": "app_id", "studio.obs_hotkey": "id", "studio.volume_set": "volume"}
 
 
 def require(condition: bool, field: str) -> None:
@@ -80,9 +81,19 @@ def validate_steps(gestures: dict) -> None:
     for steps in gestures.values():
         require(isinstance(steps, list) and 1 <= len(steps) <= 8, "step count")
         for step in steps:
-            require(isinstance(step, dict) and step.keys() == {"intentId", "waitMs"}
-                    and isinstance(step["intentId"], str) and step["intentId"] in STEP_IDS
-                    and integer(step["waitMs"], 0, 5000), "step")
+            require(isinstance(step, dict) and isinstance(step.get("intentId"), str)
+                    and integer(step.get("waitMs"), 0, 5000), "step")
+            intent = step["intentId"]
+            field = STUDIO_FIELDS.get(intent)
+            if field is None:
+                require(intent in STEP_IDS and step.keys() == {"intentId", "waitMs"}, "step intent")
+                continue
+            require(step.keys() == {"intentId", "waitMs", field}, "Studio step fields")
+            value = step[field]
+            if field == "volume":
+                require(integer(value, 0, 100), "Studio volume")
+            else:
+                require(isinstance(value, str) and bool(ID.fullmatch(value)), "Studio catalog ID")
         require(sum(step["waitMs"] for step in steps) <= 15000, "sequence duration")
 
 

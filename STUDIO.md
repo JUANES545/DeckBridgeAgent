@@ -43,6 +43,8 @@ Select **Compartir perfil…**, choose a reviewed `.deckbridge` file and confirm
 
 The editor accepts the Android v1 UTF-8 exchange format (up to 1 MiB, deck schema 4): 1–10 named or unnamed pages, a complete 1–6 by 1–6 grid per page and exactly three knobs in top/middle/bottom order. Controls use consecutive zero-based indices and globally unique IDs. Only catalog intents for media, combos, keys, navigation, no-op and literal text are accepted. Style, PNG backgrounds (up to 1280 px), button icons (up to 256 px), colors and tap/double/long sequences survive editing. Android runs sequences. Unsupported fields are rejected rather than silently dropped.
 
+Each button gesture contains 1–8 steps. `waitMs` is an integer delay before the step (0–5000 ms, total at most 15000 ms). Alongside media, combo and key intent IDs, Studio accepts `studio.app_launch` with `app_id`, `studio.obs_hotkey` with `id`, or `studio.volume_set` with integer `volume` from 0 to 100. IDs match `[A-Za-z0-9_-]{1,64}`. The file cannot supply a path, command, host or permission. Android must check capabilities and local consent before dispatching each step; the computer resolves IDs only against its local catalog.
+
 ## Optional MCP stdio
 
 Studio never installs or registers an MCP server. For an explicitly configured development environment, `requirements-mcp.txt` declares the optional SDK. A trusted local client can run `python studio_mcp.py` over stdio. Keep the state directory and OS account consistent with Studio. Do not expose stdio over a network bridge.
@@ -66,7 +68,7 @@ TLS 1.2 or later on the selected IPv4 address, port 8768. The QR has `deckbridge
 | Route under `/studio/v1` | Contract |
 | --- | --- |
 | `POST /pair` | `{invite,mobile_device_id,mobile_display_name}` → `{ok:true,host_id,token}`. The host ID equals the lowercase fingerprint. All other routes require `Authorization: Bearer <token>`. |
-| `GET /status` | `{ok,protocol:1,host_id,agent_os,capabilities,volume,muted,playback,active_app,apps,obs_hotkeys}`. OS is `windows` or `darwin`. Catalog entries contain `id` and `label`. Measure round-trip latency on the client with a monotonic clock. |
+| `GET /status` | `{ok,protocol:1,host_id,agent_os,agent_version,capabilities,volume,muted,playback,active_app,apps,obs_hotkeys}`. OS is `windows` or `darwin`. `agent_version` is the installed version string; use `protocol` and `capabilities` for compatibility. Catalog entries contain `id` and `label`. Measure round-trip latency on the client with a monotonic clock. |
 | `POST /action` | `{id:<UUID>,action:<object>}` → `{ok,id,error?}`. Use `media.action`, `combo.keys`, `key.key`, `text.text`, `volume_set.volume` (integer 0–100), `app_launch.app_id` or `obs_hotkey.id`. Each object has a `type`. Android sequences use one UUID per step. |
 | `GET /config` | `204` without a shared snapshot, otherwise `200` with the raw `.deckbridge` JSON. |
 

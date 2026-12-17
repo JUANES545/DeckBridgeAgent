@@ -106,3 +106,27 @@ def test_profile_bounds_match_android(field, value):
     draft["deck"]["pages"][0]["buttons"][0][field] = value
     with pytest.raises(ValueError):
         profiles.encode(draft)
+
+
+def test_studio_steps_roundtrip_without_authorizing_actions():
+    profile = profiles.example("Work")
+    button = profile["deck"]["pages"][0]["buttons"][0]
+    button["gestures"] = {"long": [
+        {"intentId": "studio.app_launch", "waitMs": 0, "app_id": "notes"},
+        {"intentId": "studio.obs_hotkey", "waitMs": 500, "id": "scene_1"},
+        {"intentId": "studio.volume_set", "waitMs": 0, "volume": 35},
+    ]}
+    assert json.loads(profiles.encode(profile)) == profile
+
+
+@pytest.mark.parametrize("intent,extra", [
+    ("studio.app_launch", {"app_id": "notes", "args": []}),
+    ("studio.obs_hotkey", {"id": "../path"}),
+    ("studio.app_launch", {"id": "notes"}),
+    ("studio.volume_set", {"volume": True}),
+    ("studio.volume_set", {"volume": 101}),
+    ("studio.volume_set", {"volume": 10, "host": "other"}),
+])
+def test_studio_steps_reject_unapproved_fields(intent, extra):
+    with pytest.raises(ValueError):
+        profiles.validate_steps({"tap": [{"intentId": intent, "waitMs": 0, **extra}]})

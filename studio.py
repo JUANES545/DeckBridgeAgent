@@ -18,6 +18,7 @@ from pathlib import Path
 import studio_desktop as desktop
 import studio_profiles as profiles
 from studio_state import StudioState, identity, state_dir
+from update_checker import ui_version
 
 BASE = "/studio/v1"
 TAILNET = ipaddress.ip_network("100.64.0.0/10")
@@ -145,7 +146,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         if self.path == BASE + "/config":
             return self.reply(200 if data else 204, data)
         snapshot = desktop.status(self.server.catalog, integration=self.server.peer is not None)
-        self.reply(200, {"ok": True, "protocol": 1, "host_id": state.host_id, **snapshot})
+        self.reply(200, {"ok": True, "protocol": 1, "agent_version": ui_version(), "host_id": state.host_id, **snapshot})
 
     def do_POST(self):
         state = self.server.state
