@@ -105,7 +105,6 @@ cd "${ROOT}"   # PyInstaller must run from project root to find server.py and al
   --hidden-import=macos_audio \
   --hidden-import=mac_bridge_client \
   --hidden-import=rumps \
-  --hidden-import=webview \
   --add-data "${ROOT}/ui:ui" \
   --add-data "${ROOT}/builds/mac/menubar_template.png:builds/mac" \
   --add-data "${ROOT}/builds/mac/menubar_template@2x.png:builds/mac" \

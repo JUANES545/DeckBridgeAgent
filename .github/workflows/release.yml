@@ -70,6 +70,13 @@ jobs:
             --collect-all rumps \
             server.py
 
+      - name: Verify macOS resources
+        run: |
+          resources=dist/DeckBridge.app/Contents/Resources
+          for file in CHANGELOG.md ui/index.html ui/agent.png builds/mac/menubar_template{,@2x}.png; do
+            cmp "$file" "$resources/$file"
+          done
+
       - name: Patch Info.plist + re-sign
         run: |
           PLIST="dist/DeckBridge.app/Contents/Info.plist"
@@ -159,6 +166,13 @@ jobs:
             --add-data "ui;ui" `
             --add-data "CHANGELOG.md;." `
             server.py
+
+      - name: Verify Windows resources
+        shell: bash
+        run: |
+          for file in CHANGELOG.md ui/index.html ui/agent.png builds/windows/tray_icon.png; do
+            cmp "$file" "dist/DeckBridge/_internal/$file"
+          done
 
       - name: Install Inno Setup
         run: choco install innosetup --no-progress -y

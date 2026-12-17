@@ -275,6 +275,16 @@ class TestGetUpdateState:
 
 class TestReadCurrentVersion:
 
+    def test_status_reuses_version_across_polls(self):
+        update_checker.ui_version.cache_clear()
+        try:
+            with patch.object(update_checker, "_read_current_version", return_value="1.2.3") as read:
+                assert update_checker.ui_version() == "1.2.3"
+                assert update_checker.ui_version() == "1.2.3"
+                read.assert_called_once_with()
+        finally:
+            update_checker.ui_version.cache_clear()
+
     def test_reads_first_version_from_changelog(self):
         with tempfile.TemporaryDirectory() as tmp:
             changelog = Path(tmp) / "CHANGELOG.md"
