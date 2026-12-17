@@ -111,12 +111,51 @@ def test_profile_bounds_match_android(field, value):
 def test_studio_steps_roundtrip_without_authorizing_actions():
     profile = profiles.example("Work")
     button = profile["deck"]["pages"][0]["buttons"][0]
-    button["gestures"] = {"long": [
-        {"intentId": "studio.app_launch", "waitMs": 0, "app_id": "notes"},
-        {"intentId": "studio.obs_hotkey", "waitMs": 500, "id": "scene_1"},
-        {"intentId": "studio.volume_set", "waitMs": 0, "volume": 35},
-    ]}
+    steps = json.loads((Path(__file__).parent / "fixtures" / "studio-sequence.json").read_bytes())
+    button["gestures"] = {"long": steps}
     assert json.loads(profiles.encode(profile)) == profile
+
+
+def test_sequence_import_does_not_grant_mcp_or_desktop_permissions(tmp_path, monkeypatch):
+    import server
+    monkeypatch.setenv("DECKBRIDGE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(tools.desktop, "keyboard_available", lambda: True)
+    effects = Mock()
+    monkeypatch.setattr(tools.desktop.subprocess, "Popen", effects.launch)
+    monkeypatch.setattr(tools.desktop.subprocess, "run", effects.open)
+    monkeypatch.setattr(server, "press_combo", effects.chord)
+    monkeypatch.setattr(tools.desktop, "volume", effects.volume)
+    effects.volume.return_value = (35, False)
+    steps = json.loads((Path(__file__).parent / "fixtures" / "studio-sequence.json").read_bytes())
+    actions = [{"type": step["intentId"].split(".")[1],
+                **{k: v for k, v in step.items() if k not in ("intentId", "waitMs")}} for step in steps]
+    draft = profiles.example("Demo")
+    draft["deck"]["pages"][0]["buttons"][0]["gestures"] = {"double": steps}
+    tools.save(draft)
+    for action in actions:
+        assert tools.run_authorized(action["type"], str(uuid.uuid4()))["error"] == "not_allowed"
+    policy = {"mcp": {action["type"]: action for action in actions}}
+    path = tmp_path / "studio" / "catalog.json"
+    path.write_text(json.dumps(policy))
+    for action in actions[:2]:
+        assert tools.run_authorized(action["type"], str(uuid.uuid4()))["error"] == "not_allowed"
+    assert not effects.mock_calls
+    if sys.platform == "win32":
+        target = tmp_path / "Editor.exe"
+        target.touch()
+    else:
+        target = tmp_path / "Editor.app"
+        target.mkdir()
+    policy["apps"] = {"notes": {"label": "Editor", "path": str(target)}}
+    policy["obs_hotkeys"] = {"preview": {"label": "Preview", "keys": ["ctrl", "shift", "9"]}}
+    path.write_text(json.dumps(policy))
+    for action in actions:
+        request_id = str(uuid.uuid4())
+        for _ in range(2):
+            assert tools.run_authorized(action["type"], request_id)["ok"]
+    assert effects.launch.call_count + effects.open.call_count == 1
+    effects.chord.assert_called_once_with(["ctrl", "shift", "9"])
+    effects.volume.assert_called_once_with(35)
 
 
 @pytest.mark.parametrize("intent,extra", [

@@ -1,0 +1,5 @@
+[
+  {"intentId":"studio.app_launch","waitMs":0,"app_id":"notes"},
+  {"intentId":"studio.obs_hotkey","waitMs":500,"id":"preview"},
+  {"intentId":"studio.volume_set","waitMs":0,"volume":35}
+]
