@@ -25,6 +25,12 @@ py -3.12 -m venv .venv
 
 Use port 8765 for the companion window. For a custom LAN endpoint, pass the port as an argument, for example `python server.py 9000`, and update the phone settings.
 
+### Windows pairing test over USB
+
+Run `python -X utf8 server.py --loopback-test` in a Windows console. The agent listens only on `127.0.0.1:18765`, uses a fresh temporary pairing directory and skips firewall setup, UDP discovery, desktop menus and update checks. It rejects desktop actions. With USB port forwarding in place, start pairing on the phone, compare the displayed device and code, then enter `a` to approve or `r` to reject. Enter `q` to stop and discard test state.
+
+For normal LAN sessions, `DECKBRIDGE_SKIP_FIREWALL=1` skips firewall setup but does not restrict the listening address. The agent leaves existing block rules in place.
+
 ---
 
 ## Platform setup

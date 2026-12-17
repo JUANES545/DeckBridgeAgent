@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DeckBridge LAN agent for macOS (Python).
+DeckBridge LAN agent for Windows and macOS.
 
 - GET  /health  -> {"ok": true, "pairing": ...}
 - POST /action  -> JSON action (see README): combo | media | text | key (pynput)
@@ -8,6 +8,7 @@ DeckBridge LAN agent for macOS (Python).
 - Console UX: structured status + optional stdin menu (`agent_ux.py`).
 
 Run: python server.py [port]
+Windows pairing only: python server.py --loopback-test
 Default port 8765 (must match DeckBridge Settings on the phone).
 """
 
@@ -277,9 +278,11 @@ class DeckBridgeHTTPServer(ThreadingHTTPServer):
 
     pairing_manager: PairingManager
     agent_ux: AgentUx | None = None
+    pairing_only: bool = False
 
 
 class Handler(BaseHTTPRequestHandler):
+    server: DeckBridgeHTTPServer
     protocol_version = "HTTP/1.1"
 
     def _operator_ux(self) -> AgentUx | None:
@@ -531,7 +534,7 @@ class Handler(BaseHTTPRequestHandler):
             label = str(data.get("host_label") or "").strip() or socket.gethostname()
             sess = pm.create_host_qr_session(label)
             http_port = int(self.server.server_address[1])
-            lan_ip = _lan_ipv4_for_reply()
+            lan_ip = "127.0.0.1" if self.server.pairing_only else _lan_ipv4_for_reply()
             _pairing_http_log.info(
                 "POST /v1/pairing/host/qr-sessions peer=%s:%s host_label=%r → session_id=%s code=%s",
                 self.client_address[0],
@@ -685,6 +688,11 @@ class Handler(BaseHTTPRequestHandler):
                     "detail": "This agent is paired; send header X-DeckBridge-Pair-Token from the phone.",
                 },
             )
+            return
+
+        if self.server.pairing_only:
+            self.close_connection = True
+            self.send_json(403, {"ok": False, "error": "actions_disabled"})
             return
 
         data = _read_json_body(self)
@@ -864,53 +872,6 @@ def start_discovery_responder(http_port: int) -> None:
     t.start()
 
 
-def _windows_try_remove_inbound_block_rules_for_exe(exe_path: Path) -> None:
-    """
-    Windows may create per-app **Inbound Block** rules for this .exe (e.g. user clicked
-    "Block" on a prompt, or duplicate entries). Those blocks override port-scoped Allow rules
-    for the same program on **Public** profile — LAN clients (phones) then time out on TCP
-    and never see UDP replies, while other apps (e.g. Sunshine) keep working on other ports.
-
-    Best-effort without elevation; removal typically succeeds for rules created in user context.
-    """
-    if sys.platform != "win32":
-        return
-    exe = exe_path.name
-    env = os.environ.copy()
-    env["DECKBRIDGE_EXE"] = str(exe_path.resolve())
-    ps = (
-        "$n = [System.IO.Path]::GetFileName($env:DECKBRIDGE_EXE); "
-        "Get-NetFirewallRule -ErrorAction SilentlyContinue | "
-        "Where-Object { $_.DisplayName -ieq $n -and $_.Action -eq 'Block' -and $_.Direction -eq 'Inbound' } | "
-        "Remove-NetFirewallRule -ErrorAction SilentlyContinue"
-    )
-    try:
-        p = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps],
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=45,
-            creationflags=_SUBPROCESS_FLAGS,
-        )
-        if p.returncode == 0:
-            _discovery_log.info(
-                "Windows firewall: removed inbound Block rule(s) matching exe name %s if any existed",
-                exe,
-            )
-        else:
-            _discovery_log.debug(
-                "Windows firewall cleanup (remove Block for %s): exit=%s err=%s",
-                exe,
-                p.returncode,
-                (p.stderr or "")[:300],
-            )
-    except OSError as e:
-        _discovery_log.debug("Windows firewall cleanup skipped: %s", e)
-
-
 def _windows_firewall_rule_exists(rule_name: str) -> bool:
     p = subprocess.run(
         ["netsh", "advfirewall", "firewall", "show", "rule", f"name={rule_name}"],
@@ -957,14 +918,8 @@ def _maybe_prompt_windows_firewall_inbound(exe_path: Path, http_port: int) -> No
             "@echo off",
             "setlocal EnableDelayedExpansion",
             f'set "DECK_EXE={exe_str}"',
-            'set "DECKBRIDGE_EXE=!DECK_EXE!"',
             f"set HTTP_PORT={http_port}",
             f"set UDP_PORT={DISCOVERY_PORT}",
-            "powershell -NoProfile -Command \""
-            "$n=[System.IO.Path]::GetFileName($env:DECKBRIDGE_EXE); "
-            "Get-NetFirewallRule -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.DisplayName -ieq $n -and $_.Action -eq 'Block' -and $_.Direction -eq 'Inbound' } | "
-            "Remove-NetFirewallRule -ErrorAction SilentlyContinue\"",
             f'netsh advfirewall firewall show rule name="{_FW_RULE_TCP}" >nul 2>&1 || netsh advfirewall firewall add rule name="{_FW_RULE_TCP}" dir=in action=allow protocol=TCP localport=!HTTP_PORT! program="!DECK_EXE!" profile=private,public,domain enable=yes',
             f'netsh advfirewall firewall show rule name="{_FW_RULE_UDP}" >nul 2>&1 || netsh advfirewall firewall add rule name="{_FW_RULE_UDP}" dir=in action=allow protocol=UDP localport=!UDP_PORT! program="!DECK_EXE!" profile=private,public,domain enable=yes',
             "endlocal",
@@ -993,8 +948,34 @@ def _maybe_prompt_windows_firewall_inbound(exe_path: Path, http_port: int) -> No
             )
 
 
+def _run_loopback_test() -> None:
+    if sys.platform != "win32" or sys.stdin is None or os.environ.get("DECKBRIDGE_NO_CONSOLE_MENU", "").strip() == "1":
+        raise SystemExit("--loopback-test requires the Windows console menu")
+    with tempfile.TemporaryDirectory(prefix="deckbridge-test-") as folder, \
+            DeckBridgeHTTPServer(("127.0.0.1", 18765), Handler) as httpd:
+        state_dir = Path(folder)
+        httpd.pairing_only = True
+        httpd.pairing_manager = PairingManager(state_dir)
+        ux = AgentUx()
+        httpd.agent_ux = ux
+        ux.on_server_ready(state_dir, 18765, "127.0.0.1")
+        print("Pairing test only. Desktop actions and LAN discovery are disabled.", flush=True)
+        worker = threading.Thread(target=httpd.serve_forever, daemon=True)
+        worker.start()
+        try:
+            ux.stdin_loop(httpd.pairing_manager, httpd)
+        finally:
+            httpd.shutdown()
+            worker.join()
+
+
 def main() -> None:
     global _single_instance_mutex
+    if "--loopback-test" in sys.argv[1:]:
+        if sys.argv[1:] != ["--loopback-test"]:
+            raise SystemExit("Usage: python server.py --loopback-test")
+        _run_loopback_test()
+        return
     if sys.platform == "win32":
         import ctypes as _ctypes
         _single_instance_mutex = _ctypes.windll.kernel32.CreateMutexW(None, False, "DeckBridgeAgentMutex")
@@ -1058,10 +1039,7 @@ def main() -> None:
     port = 8765
     if len(sys.argv) >= 2:
         port = int(sys.argv[1])
-    exe = Path(sys.executable)
-    if sys.platform == "win32":
-        _windows_try_remove_inbound_block_rules_for_exe(exe)
-    _maybe_prompt_windows_firewall_inbound(exe, port)
+    _maybe_prompt_windows_firewall_inbound(Path(sys.executable), port)
     start_discovery_responder(port)
 
     # Mac Bridge Client (inverted arch — Mac connects outbound to Android).

@@ -183,7 +183,7 @@ class AgentUx:
             f"Phone   : {sess.mobile_display_name!r}  (device id prefix: {(sess.mobile_device_id or '')[:12]}…)",
             f"Code    :  {sess.pairing_code}   (TTL ~{ttl_s // 60}m {ttl_s % 60}s)",
             "",
-            "Approve on this Mac (or type  a  in this console):",
+            "Approve on this computer (or type  a  in this console):",
             f"  {curl}",
             "",
             "Reject:",
@@ -571,7 +571,10 @@ class AgentUx:
                     httpd.shutdown()
                 break
             elif cmd_lower.startswith("i "):
-                self.menu_set_android_ip(cmd[2:].strip())
+                if getattr(httpd, "pairing_only", False):
+                    _emit("(menu) Saved network settings are disabled in pairing tests.")
+                else:
+                    self.menu_set_android_ip(cmd[2:].strip())
             elif cmd_lower == "":
                 continue
             else:
