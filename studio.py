@@ -6,8 +6,8 @@ import hashlib
 import ipaddress
 import json
 import logging
-import socket
 import ssl
+import subprocess
 import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -24,7 +24,8 @@ TAILNET = ipaddress.ip_network("100.64.0.0/10")
 class StudioServer(ThreadingHTTPServer):
     def __init__(self, address, folder: Path, *, peer=None):
         ip = ipaddress.IPv4Address(address[0])
-        if ip.is_unspecified or ip.is_multicast or not (ip.is_private or ip in TAILNET):
+        if not (ip.is_loopback or ip in TAILNET or any(ip in ipaddress.ip_network(block)
+                for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
             raise ValueError("Use a specific LAN or Tailscale IP")
         if peer is not None and (ip not in TAILNET or ipaddress.IPv4Address(peer) not in TAILNET or peer == address[0]):
             raise ValueError("Integration requires distinct Tailscale addresses")
@@ -58,6 +59,12 @@ class StudioServer(ThreadingHTTPServer):
                 raise PermissionError("Integration only")
             return
         desktop.dispatch(action, self.catalog)
+
+    def share(self, raw: bytes) -> None:
+        with self.state.lock:
+            if not self.state.paired():
+                raise ValueError("Pair a phone first")
+            self.state.config = raw
 
 
 class StudioHandler(BaseHTTPRequestHandler):
@@ -157,8 +164,7 @@ def console(host: StudioServer) -> None:
                 print("Draft:", ascii(profile["name"]), "SHA-256:", hashlib.sha256(raw).hexdigest())
                 print("Review draft.deckbridge before sharing. It may contain text actions.")
                 if input("Allow the paired phone to download this snapshot? Type SHARE: ") == "SHARE":
-                    with state.lock:
-                        state.config = raw
+                    host.share(raw)
             else:
                 print("No change.")
         except (OSError, ValueError, RecursionError) as exc:
@@ -167,24 +173,44 @@ def console(host: StudioServer) -> None:
             return
 
 
-def serve(address, folder, peer):
+def check_tailnet(address: str, peer: str) -> None:
+    output = subprocess.run(["tailscale", "status", "--json"], check=True, capture_output=True, timeout=5)
+    status = json.loads(output.stdout)
+    if status.get("BackendState") != "Running" or address not in status["Self"]["TailscaleIPs"]:
+        raise ValueError("The selected IP is not on this device's active tailnet")
+    if not any(peer in device.get("TailscaleIPs", []) and device.get("OS", "").lower() == "android"
+               and device.get("Online") for device in (status.get("Peer") or {}).values()):
+        raise ValueError("The requested Android peer is not online in this tailnet")
+
+
+def serve(address, folder, peer, window):
     with StudioServer((address, 8768), folder, peer=peer) as host:
         worker = threading.Thread(target=host.serve_forever, daemon=True)
         worker.start()
         try:
-            console(host)
+            if window:
+                from studio_window import show
+                show(host)
+            else:
+                console(host)
         finally:
             host.shutdown()
             worker.join()
 
 
-if __name__ == "__main__":
+def main(argv=None, *, window=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True, help="Explicit local IPv4 address")
     parser.add_argument("--test-peer", help="Temporary echo-only host restricted to this Tailscale IPv4")
-    args = parser.parse_args()
+    parser.add_argument("--window", action="store_true", help="Use the local QR and sharing window")
+    args = parser.parse_args(argv)
     if args.test_peer is not None:
+        check_tailnet(args.host, args.test_peer)
         with tempfile.TemporaryDirectory(prefix="deckbridge-studio-") as tmp:
-            serve(args.host, Path(tmp), args.test_peer)
+            serve(args.host, Path(tmp), args.test_peer, window or args.window)
     else:
-        serve(args.host, state_dir(), None)
+        serve(args.host, state_dir(), None, window or args.window)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,6 +1,7 @@
 import hashlib
 import json
 import ssl
+import sys
 import threading
 import uuid
 from http.client import HTTPSConnection
@@ -49,7 +50,7 @@ def test_tls_pair_status_receipts_and_revocation(tmp_path, monkeypatch):
             code, snapshot = request("status", token=token)
             assert code == 200 and snapshot["volume"] == 41 and snapshot["active_app"] is None
             assert request("config", token=token) == (204, None)
-            host.state.config = b'{"name":"Media"}'
+            host.share(b'{"name":"Media"}')
             assert request("config", token=token) == (200, {"name": "Media"})
             body = {"id": str(uuid.uuid4()), "action": {"type": "volume_set", "volume": 25}}
             assert request("action", body)[0] == 401
@@ -87,11 +88,34 @@ def test_integration_rejects_non_tailnet_and_real_actions(tmp_path):
     with pytest.raises(ValueError):
         studio.StudioServer(("127.0.0.1", 0), tmp_path, peer="100.64.1.1")
     with studio.StudioServer(("127.0.0.1", 0), tmp_path) as host:
+        with pytest.raises(ValueError):
+            host.share(b"{}")
         host.peer = "100.64.1.1"
         assert not host.verify_request(None, ("100.64.1.2", 99))
         host.dispatch({"type": "test_echo"})
         with pytest.raises(PermissionError):
             host.dispatch({"type": "media", "action": "vol_up"})
+
+
+def test_tailnet_requires_local_ip_and_online_android_peer(monkeypatch):
+    peer = {"TailscaleIPs": ["100.64.1.2"], "OS": "android", "Online": True}
+    status = {"BackendState": "Running", "Self": {"TailscaleIPs": ["100.64.1.1"]}, "Peer": {"device": peer}}
+    monkeypatch.setattr(studio.subprocess, "run", lambda *args, **kw: Mock(stdout=json.dumps(status)))
+    studio.check_tailnet("100.64.1.1", "100.64.1.2")
+    with pytest.raises(ValueError):
+        studio.check_tailnet("100.64.1.3", "100.64.1.2")
+    peer["Online"] = False
+    with pytest.raises(ValueError):
+        studio.check_tailnet("100.64.1.1", "100.64.1.2")
+
+
+def test_studio_entry_does_not_start_legacy_services(monkeypatch):
+    import server
+    start = Mock()
+    monkeypatch.setattr(studio, "main", start)
+    monkeypatch.setattr(sys, "argv", ["server.py", "--studio", "--host", "127.0.0.1"])
+    server.main()
+    start.assert_called_once_with(["--host", "127.0.0.1"], window=True)
 
 
 def test_platform_status_does_not_request_foreground_without_opt_in(monkeypatch):

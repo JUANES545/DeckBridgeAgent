@@ -1,0 +1,75 @@
+# DeckBridge Studio
+
+Studio is an opt-in desktop mode for a compatible [Android client](https://github.com/JUANES545/DeckBridge). It uses a separate HTTPS listener, identity and pairing. Existing installations keep their legacy settings. Quit the legacy agent before using Studio if you want only encrypted connections. Studio does not secure an already running legacy listener.
+
+## Pair on a LAN or Tailscale
+
+1. Follow the [Python setup](DEVELOPMENT.md#quick-start) for this branch. Instead of starting the legacy server, run `python server.py --studio --host <computer-ipv4>`. For a console, run `python studio.py --host <computer-ipv4>`. The same `--studio --host` arguments work with this branch's packaged executable.
+2. Choose a specific private address on the computer. For Tailscale, connect both devices to the same tailnet and use the computer's stable `100.x` address. Your network policy must permit TCP `8768`. Studio does not start ADB, broadcast discovery, change routes or modify firewall rules.
+3. Select **Pair phone** (`pair` in the console). Scan the QR privately within two minutes. The invitation authorizes the first phone that redeems it. A new invitation replaces the previous one. Never share screenshots or terminal history containing an invitation.
+4. Confirm the address and fingerprint on Android. If either changes, stop and check the computer. Use **Forget phone** (`forget`, then `REVOKE`) to revoke the phone and withdraw its profile. Closing Studio stops the listener but retains the pairing.
+
+The local state directory is `~/.deckbridge/studio` or `<DECKBRIDGE_STATE_DIR>/studio`. Keep it private to your OS account. `identity.pem` holds the private key and certificate. `studio.sqlite3` stores a verifier, not the phone's bearer token, and durable action receipts. A certificate has one IPv4 SAN. To use another IP, choose a separate state directory and pair again. Do not copy pairing files or modify the OS trust store.
+
+## Local permissions and controls
+
+Without a catalog, Studio offers supported keyboard and media controls to the paired phone, but no app launches, OBS shortcuts, active-app reporting or MCP execution. On macOS, grant Accessibility to the process running Studio to enable keyboard controls. A reported action success means dispatch finished, not that an external application changed state.
+
+Create `catalog.json` inside the Studio state directory, then restart Studio. Only add apps and shortcuts you trust. Example for Windows:
+
+```json
+{
+  "active_app": false,
+  "apps": {
+    "notes": {"label": "Notepad", "path": "C:\\Windows\\System32\\notepad.exe"}
+  },
+  "obs_hotkeys": {
+    "preview": {"label": "Preview scene", "keys": ["ctrl", "shift", "9"]}
+  },
+  "mcp": {
+    "open_notes": {"type": "app_launch", "app_id": "notes"},
+    "quieter": {"type": "media", "action": "vol_down"}
+  }
+}
+```
+
+Use an absolute local `.exe` or `.app` path, such as `/System/Applications/TextEdit.app` on macOS. The phone sends only an ID, never a launch command or arguments. Configure the same global shortcut in OBS. Studio sends a key chord, not an OBS WebSocket command; other applications may also handle that chord. Avoid conflicting shortcuts. Studio does not report recording or streaming state.
+
+`active_app` defaults to `false`. Opting in exposes only the lower-case Windows process basename or macOS bundle ID, not the window title or executable path. Windows playback status depends on an active system media session. macOS reports `null` without a supported playback source. Missing devices or permissions also yield `null`; clients should disable unavailable controls.
+
+## Share a deck
+
+Select **Share profile…**, choose a reviewed `.deckbridge` file and confirm the snapshot. In the console, `share` reads `draft.deckbridge` in the Studio directory; type `SHARE` to approve. Check the profile contents first, including any literal text. Only the currently paired phone may download the snapshot. Editing the draft does not update it. **Withdraw**, `withdraw`, forgetting the phone or exiting Studio stops further downloads. Android must preview and confirm import; downloading never executes the deck.
+
+The editor accepts the Android v1 UTF-8 exchange format (up to 1 MiB, deck schema 4): 1–10 pages, a complete 1–6 by 1–6 grid per page and exactly three knobs in top/middle/bottom order. Controls use consecutive zero-based indices and globally unique IDs. Only catalog intents for media, combos, keys, navigation, no-op and literal text are accepted. Unsupported fields are rejected rather than silently dropped.
+
+## Optional MCP stdio
+
+Studio never installs or registers an MCP server. For an explicitly configured development environment, `requirements-mcp.txt` declares the optional SDK. A trusted local client can run `python studio_mcp.py` over stdio. Keep the state directory and OS account consistent with Studio. Do not expose stdio over a network bridge.
+
+| Tool | Input and effect |
+| --- | --- |
+| `desktop_status` | Read capabilities and locally approved action IDs. |
+| `create_profile` | `name` creates a media starter draft if none exists. |
+| `read_profile` | Read the draft and its SHA-256 revision. The draft can contain private text. |
+| `edit_profile` | Pass `revision`, `target` (`profile`, `page`, `button`, `knob`), a complete replacement object `value`, and zero-based `page` and `index` as needed. Replace the whole profile to add or remove pages. |
+| `run_authorized` | Pass `action_id` from the local `mcp` map and a fresh `request_id` UUID. No action parameters, commands or paths are accepted from the client. |
+
+The MCP editor cannot change permissions, pair a phone or publish a draft. A trusted operator still has to approve sharing in Studio.
+
+## Wire contract
+
+TLS 1.2 or later on the selected IPv4 address, port 8768. The QR has `deckbridge://studio?v=1&h=<ip>&p=8768&fp=<hex>&invite=<base64url>`. Verify the SHA-256 fingerprint of the leaf certificate DER, validity dates and IP SAN before sending any request. Never follow redirects, disable certificate checks globally or downgrade to LAN HTTP. All POST bodies are UTF-8 JSON with a `Content-Length` of 1–32768 bytes.
+
+| Route under `/studio/v1` | Contract |
+| --- | --- |
+| `POST /pair` | `{invite,mobile_device_id,mobile_display_name}` → `{ok:true,host_id,token}`. The host ID equals the lowercase fingerprint. All other routes require `Authorization: Bearer <token>`. |
+| `GET /status` | `{ok,protocol:1,host_id,agent_os,capabilities,volume,muted,playback,active_app,apps,obs_hotkeys}`. OS is `windows` or `darwin`. Catalog entries contain `id` and `label`. Measure round-trip latency on the client with a monotonic clock. |
+| `POST /action` | `{id:<UUID>,action:<object>}` → `{ok,id,error?}`. Use `media.action`, `combo.keys`, `key.key`, `text.text`, `volume_set.volume` (integer 0–100), `app_launch.app_id` or `obs_hotkey.id`. Each object has a `type`. Android sequences use one UUID per step. |
+| `GET /config` | `204` without a shared snapshot, otherwise `200` with the raw `.deckbridge` JSON. |
+
+On transport interruption, reuse the same UUID and action. Studio records a receipt before dispatch and replays completed results across restarts. HTTP `409 id_conflict` means the UUID was reused with a different action. `409 outcome_unknown` means execution may have started before interruption; inspect the desktop before retrying with a new ID. Other errors include `400 invalid_action`, `401 unauthorized`, `403 not_allowed` and `500 execution_failed`. Do not delete the database to clear uncertain actions.
+
+## Isolated phone integration
+
+With both devices online, `python studio.py --window --host <desktop-tailnet-ip> --test-peer <phone-tailnet-ip>` checks the local Tailscale client's device list and accepts only that Android peer. The temporary listener uses a fresh identity and normal QR pairing. It accepts only `{"type":"test_echo"}` as an action. It cannot launch applications, type or change the volume. Closing the window discards the test pairing. No device is contacted by the test suite.

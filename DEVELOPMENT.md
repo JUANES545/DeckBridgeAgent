@@ -2,6 +2,8 @@
 
 [Installation and pairing](README.md) · [Android client](https://github.com/JUANES545/DeckBridge)
 
+For the opt-in HTTPS listener, device identity, delivery receipts, `.deckbridge` exchange and local MCP editor, see [Studio](STUDIO.md). The protocol below describes legacy LAN only.
+
 ---
 
 ## Quick start

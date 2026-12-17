@@ -21,6 +21,8 @@ https://github.com/user-attachments/assets/c0245fab-afc5-4aa8-a64e-263c72684ed2
 
 You don't need Python for either download.
 
+**Studio preview (source branch only):** [Pair over pinned HTTPS](STUDIO.md) on a private LAN or directly over Tailscale. Studio runs separately from the legacy LAN agent. The guide covers local app approvals, sharing a deck with Android and optional MCP tools.
+
 ## Connect your phone
 
 1. Connect both devices to the same trusted network. Open the agent and note its IPv4 address and port.

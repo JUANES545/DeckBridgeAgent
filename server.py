@@ -972,6 +972,10 @@ def _run_loopback_test() -> None:
 
 def main() -> None:
     global _single_instance_mutex
+    if sys.argv[1:2] == ["--studio"]:
+        from studio import main as studio_main
+        studio_main(sys.argv[2:], window=True)
+        return
     if "--loopback-test" in sys.argv[1:]:
         if sys.argv[1:] != ["--loopback-test"]:
             raise SystemExit("Usage: python server.py --loopback-test")

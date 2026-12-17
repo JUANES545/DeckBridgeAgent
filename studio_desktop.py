@@ -103,7 +103,7 @@ def optional(fn):
     try:
         return fn()
     except Exception as exc:
-        logging.warning("Studio %s unavailable (%s)", fn.__name__, type(exc).__name__)
+        logging.warning("Studio %s unavailable (%s)", getattr(fn, "__name__", "sensor"), type(exc).__name__)
         return None
 
 
