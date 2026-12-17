@@ -43,6 +43,7 @@ if str(_PKG_DIR) not in sys.path:
     sys.path.insert(0, str(_PKG_DIR))
 from agent_ux import AgentUx, configure_logging
 from pairing_manager import PairingManager
+from update_checker import get_update_state, ui_version
 
 _action_log = logging.getLogger("deckbridge.action")
 _discovery_log = logging.getLogger("deckbridge.discovery")
@@ -230,26 +231,6 @@ def _ui_html_path() -> str | None:
     return None
 
 
-def _read_ui_version() -> str:
-    try:
-        changelog = _PKG_DIR / "CHANGELOG.md"
-        with changelog.open(encoding="utf-8") as f:
-            for line in f:
-                if line.startswith("## ["):
-                    return line[4:line.index("]")]
-    except Exception:
-        pass
-    return "—"
-
-
-def _get_update_state() -> dict:
-    try:
-        from update_checker import get_update_state
-        return get_update_state()
-    except Exception:
-        return {"update_available": False, "latest_version": None, "download_url": None}
-
-
 def _action_summary(typ: str, data: dict[str, Any]) -> str:
     """Short human-readable summary of an /action payload for the recent-actions log."""
     t = (typ or "").strip().lower()
@@ -397,18 +378,21 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, sess.to_public_dict())
             return
         # Serve the companion UI
-        if path == "/ui":
+        if path in ("/ui", "/agent.png"):
             html_path = _ui_html_path()
             if html_path is None:
                 self.send_json(404, {"ok": False, "error": "ui not found"})
                 return
             try:
-                with open(html_path, encoding="utf-8") as f:
-                    html = f.read()
+                asset = Path(html_path)
+                if path == "/agent.png":
+                    asset = asset.with_name("agent.png")
+                content = asset.read_bytes()
                 self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Type", "image/png" if path == "/agent.png" else "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(content)))
                 self.end_headers()
-                self.wfile.write(html.encode("utf-8"))
+                self.wfile.write(content)
             except OSError as e:
                 self.send_json(500, {"ok": False, "error": str(e)})
             return
@@ -458,10 +442,10 @@ class Handler(BaseHTTPRequestHandler):
                     "port": http_port,
                     "last_action_ago": last_ago,
                     "last_actions": recent_actions,
-                    "version": _read_ui_version(),
+                    "version": ui_version(),
                     "accessibility_ok": acc_ok,
                     "udp_ok": _discovery_stats.get("listening", False),
-                    "update": _get_update_state(),
+                    "update": get_update_state(),
                 })
             except Exception as _status_err:
                 import logging as _log
@@ -475,7 +459,7 @@ class Handler(BaseHTTPRequestHandler):
                     "port": 8765,
                     "last_action_ago": None,
                     "last_actions": [],
-                    "version": _read_ui_version(),
+                    "version": ui_version(),
                     "accessibility_ok": True,
                     "udp_ok": False,
                     "update": {"update_available": False, "latest_version": None, "download_url": None},
@@ -1132,7 +1116,7 @@ def main() -> None:
             lambda: ux.menu_unpair(pairing),
         )
         ux.set_windows_tray(tray)
-        tray.set_agent_version(_read_ui_version())
+        tray.set_agent_version(ui_version())
 
     ux.on_server_ready(state_dir, port, lan_ip)
 

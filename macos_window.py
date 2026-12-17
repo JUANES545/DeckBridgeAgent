@@ -14,6 +14,7 @@ import threading
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable
+from update_checker import ui_version
 
 if sys.platform != "darwin":
     raise ImportError("macos_window is macOS-only")
@@ -64,7 +65,7 @@ class DeckBridgeApi:
                 "port": 8765,
                 "last_action_ago": None,
                 "last_actions": [],
-                "version": _read_version(),
+                "version": ui_version(),
                 "accessibility_ok": True,
                 "udp_ok": False,
             }
@@ -95,7 +96,7 @@ class DeckBridgeApi:
         last_actions = ux.get_recent_actions()
 
         # Version
-        version = _read_version()
+        version = ui_version()
 
         # Accessibility
         accessibility_ok = True
@@ -262,24 +263,6 @@ def _format_ago(monotonic: float | None) -> str | None:
     if elapsed < 3600:
         return f"hace {int(elapsed // 60)} m"
     return f"hace {int(elapsed // 3600)} h"
-
-
-def _read_version() -> str:
-    """Read version from CHANGELOG.md first ## [...] heading, or return fallback."""
-    try:
-        changelog = Path(__file__).resolve().parent / "CHANGELOG.md"
-        with changelog.open(encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line.startswith("## ["):
-                    # e.g.  ## [1.3.0] - 2026-05-23
-                    rest = line[4:]
-                    end = rest.find("]")
-                    if end > 0:
-                        return rest[:end]
-    except Exception:
-        pass
-    return "1.3.0"
 
 
 def _copy_to_clipboard(text: str) -> None:

@@ -1,5 +1,5 @@
 @echo off
-REM Build a single-file Windows agent (requires Python 3.12+ on PATH as py -3.12).
+REM Build the Windows agent directory (requires Python 3.12 on PATH as py -3.12).
 REM Run this script from the repo root or double-click it from builds\windows\.
 
 REM Resolve the repo root (two levels up from this script).
@@ -14,9 +14,13 @@ if not exist ".venv\Scripts\python.exe" (
 )
 call .venv\Scripts\activate.bat
 python -m pip install -q --upgrade pip
-pip install -q -r requirements.txt pyinstaller
+pip install -q -r requirements.txt -r requirements-build.txt
+if errorlevel 1 exit /b 1
 
 pyinstaller --onedir --windowed --name DeckBridge --clean ^
+  --icon builds\windows\DeckBridge.ico ^
+  --add-data "builds\windows\tray_icon.png;builds\windows" ^
+  --collect-all webview ^
   --hidden-import=pairing_manager ^
   --hidden-import=agent_ux ^
   --hidden-import=session_file_log ^
