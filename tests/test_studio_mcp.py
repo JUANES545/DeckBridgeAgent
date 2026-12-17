@@ -169,3 +169,28 @@ def test_sequence_import_does_not_grant_mcp_or_desktop_permissions(tmp_path, mon
 def test_studio_steps_reject_unapproved_fields(intent, extra):
     with pytest.raises(ValueError):
         profiles.validate_steps({"tap": [{"intentId": intent, "waitMs": 0, **extra}]})
+
+
+@pytest.mark.parametrize("intent,keys", [
+    ("vscode_palette", ["shift", "p"]), ("vscode_quick_open", ["p"]), ("vscode_sidebar", ["b"]),
+    ("discord_mute", ["shift", "m"]), ("discord_deafen", ["shift", "d"]), ("discord_switch", ["k"]),
+    ("premiere_cut", ["k"]), ("premiere_export", ["m"]), ("premiere_save", ["s"]),
+])
+def test_android_template_chords_roundtrip_and_dispatch(monkeypatch, intent, keys):
+    import server
+    profile = profiles.example("Shortcuts")
+    button = profile["deck"]["pages"][0]["buttons"][0]
+    action = {"kind": "combo", "intentId": "deck.intent." + intent, "payload": {}}
+    button.update(action)
+    button["gestures"] = {"tap": [{"intentId": action["intentId"], "waitMs": 0}]}
+    profile["deck"]["knobs"][0]["press"] = action
+    assert json.loads(profiles.encode(profile)) == profile
+    press = Mock()
+    monkeypatch.setattr(server, "press_combo", press)
+    monkeypatch.setattr(tools.desktop, "keyboard_available", lambda: True)
+    chord = ["cmd" if sys.platform == "darwin" else "ctrl", *keys]
+    tools.desktop.dispatch({"type": "combo", "keys": chord}, {})
+    press.assert_called_once_with(chord)
+    action["payload"] = {"keys": chord}
+    with pytest.raises(ValueError):
+        profiles.encode(profile)

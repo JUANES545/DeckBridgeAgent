@@ -13,7 +13,12 @@ MAX_BYTES = 1024 * 1024
 KNOBS = ("knob_top", "knob_middle", "knob_bottom")
 INTENTS = {
     "media": {"media." + name for name in ("vol_up", "vol_down", "mute", "play_pause", "prev_track", "next_track")},
-    "combo": {"copy", "paste", "cut", "search", "undo", "redo", "show_desktop", "snipping_overlay"},
+    "combo": {
+        "copy", "paste", "cut", "search", "undo", "redo", "show_desktop", "snipping_overlay",
+        "vscode_palette", "vscode_quick_open", "vscode_sidebar",
+        "discord_mute", "discord_deafen", "discord_switch",
+        "premiere_cut", "premiere_export", "premiere_save",
+    },
     "key": {"key.enter", "key.escape"},
     "page_nav": {"page.next", "page.prev"},
     "noop": {"noop"},

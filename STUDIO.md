@@ -45,6 +45,8 @@ Select **Compartir perfil…**, choose a reviewed `.deckbridge` file and confirm
 
 The editor accepts the Android v1 UTF-8 exchange format (up to 1 MiB, deck schema 4): 1–10 named or unnamed pages, a complete 1–6 by 1–6 grid per page and exactly three knobs in top/middle/bottom order. Controls use consecutive zero-based indices and globally unique IDs. Only catalog intents for media, combos, keys, navigation, no-op and literal text are accepted. Style, PNG backgrounds (up to 1280 px), button icons (up to 256 px), colors and tap/double/long sequences survive editing. Android runs sequences. Unsupported fields are rejected rather than silently dropped.
 
+VS Code (command palette, quick open, sidebar), Discord (mute, deafen, switch) and Premiere (cut, export, save) use named combo intents with an empty payload. Android translates each intent to a Windows or macOS chord. Shortcuts go to the focused application, not necessarily the app named by the template. OBS shortcuts still require local catalog entries.
+
 Each button gesture contains 1–8 steps. `waitMs` is an integer delay before the step (0–5000 ms, total at most 15000 ms). Alongside media, combo and key intent IDs, Studio accepts `studio.app_launch` with `app_id`, `studio.obs_hotkey` with `id`, or `studio.volume_set` with integer `volume` from 0 to 100. IDs match `[A-Za-z0-9_-]{1,64}`. The file cannot supply a path, command, host or permission. Android must check capabilities and local consent before dispatching each step; the computer resolves IDs only against its local catalog.
 
 ## Optional MCP stdio
