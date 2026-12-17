@@ -1,0 +1,119 @@
+import hashlib
+import json
+import ssl
+import threading
+import uuid
+from http.client import HTTPSConnection
+from unittest.mock import Mock
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+import studio
+import studio_desktop as desktop
+from studio_state import StudioState
+
+
+def test_tls_pair_status_receipts_and_revocation(tmp_path, monkeypatch):
+    dispatch = Mock()
+    monkeypatch.setattr(desktop, "dispatch", dispatch)
+    monkeypatch.setattr(desktop, "volume", lambda: (41, False))
+    monkeypatch.setattr(desktop, "playback", lambda: "paused")
+    with studio.StudioServer(("127.0.0.1", 0), tmp_path) as host:
+        thread = threading.Thread(target=host.serve_forever, daemon=True)
+        thread.start()
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.load_verify_locations(cafile=str(tmp_path / "identity.pem"))
+        conn = HTTPSConnection(*host.server_address, context=context, timeout=5)
+
+        def request(path, data=None, token=None):
+            headers = {"Authorization": "Bearer " + token} if token else {}
+            conn.request("GET" if data is None else "POST", "/studio/v1/" + path,
+                         json.dumps(data) if data is not None else None, headers)
+            response = conn.getresponse()
+            raw = response.read()
+            return response.status, json.loads(raw) if raw else None
+
+        try:
+            qr = parse_qs(urlparse(host.state.invite(*host.server_address)).query)
+            conn.connect()
+            assert hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest() == qr["fp"][0]
+            assert request("status")[0] == 401
+            data = {"invite": "wrong", "mobile_device_id": "phone", "mobile_display_name": "Test"}
+            assert request("pair", data)[0] == 403
+            data["invite"] = qr["invite"][0]
+            code, result = request("pair", data)
+            assert code == 200 and result["host_id"] == qr["fp"][0]
+            token = result["token"]
+            assert request("pair", data)[0] == 403
+            code, snapshot = request("status", token=token)
+            assert code == 200 and snapshot["volume"] == 41 and snapshot["active_app"] is None
+            assert request("config", token=token) == (204, None)
+            host.state.config = b'{"name":"Media"}'
+            assert request("config", token=token) == (200, {"name": "Media"})
+            body = {"id": str(uuid.uuid4()), "action": {"type": "volume_set", "volume": 25}}
+            assert request("action", body)[0] == 401
+            for _ in range(2):
+                assert request("action", body, token) == (200, {"ok": True, "id": body["id"]})
+            body["action"]["volume"] = 35
+            assert request("action", body, token)[0] == 409
+            dispatch.assert_called_once()
+            host.state.forget()
+            assert request("config", token=token)[0] == 401
+            assert host.state.config is None
+        finally:
+            conn.close()
+            host.shutdown()
+            thread.join()
+
+
+def test_expired_invite_and_ambiguous_action_are_not_replayed(tmp_path, monkeypatch):
+    state = StudioState(tmp_path, "host")
+    monkeypatch.setattr("studio_state.time.monotonic", lambda: 0)
+    invitation = parse_qs(urlparse(state.invite("127.0.0.1", 8768)).query)["invite"][0]
+    monkeypatch.setattr("studio_state.time.monotonic", lambda: 121)
+    assert not state.pair({"invite": invitation, "mobile_device_id": "id", "mobile_display_name": "Test"})
+    key = str(uuid.uuid4())
+    action = {"type": "media", "action": "play_pause"}
+    with pytest.raises(KeyboardInterrupt):
+        state.perform("phone", key, action, Mock(side_effect=KeyboardInterrupt))
+    execute = Mock()
+    code, result = StudioState(tmp_path, "host").perform("phone", key, action, execute)
+    assert code == 409 and result["error"] == "outcome_unknown"
+    execute.assert_not_called()
+
+
+def test_integration_rejects_non_tailnet_and_real_actions(tmp_path):
+    with pytest.raises(ValueError):
+        studio.StudioServer(("127.0.0.1", 0), tmp_path, peer="100.64.1.1")
+    with studio.StudioServer(("127.0.0.1", 0), tmp_path) as host:
+        host.peer = "100.64.1.1"
+        assert not host.verify_request(None, ("100.64.1.2", 99))
+        host.dispatch({"type": "test_echo"})
+        with pytest.raises(PermissionError):
+            host.dispatch({"type": "media", "action": "vol_up"})
+
+
+def test_platform_status_does_not_request_foreground_without_opt_in(monkeypatch):
+    foreground = Mock(return_value="test.app")
+    monkeypatch.setattr(desktop, "active_app", foreground)
+    monkeypatch.setattr(desktop, "volume", Mock(side_effect=OSError))
+    monkeypatch.setattr(desktop, "playback", lambda: None)
+    result = desktop.status({})
+    foreground.assert_not_called()
+    assert result["volume"] is None and "volume_set" not in result["capabilities"]
+    assert desktop.status({"active_app": True})["active_app"] == "test.app"
+
+
+def test_dispatch_enforces_local_targets_and_integer_volume(monkeypatch):
+    volume = Mock(return_value=(24, False))
+    monkeypatch.setattr(desktop, "volume", volume)
+    for level in (False, -1, 101, "50", 1.2):
+        with pytest.raises(ValueError):
+            desktop.dispatch({"type": "volume_set", "volume": level}, {})
+    desktop.dispatch({"type": "volume_set", "volume": 24}, {})
+    volume.assert_called_once_with(24)
+    for action in ({"type": "app_launch", "app_id": "other"}, {"type": "obs_hotkey", "id": "other"},
+                   {"type": "app_launch", "app_id": "editor", "args": ["unapproved"]}):
+        with pytest.raises(PermissionError):
+            desktop.dispatch(action, {"apps": {"editor": {"label": "Editor"}}})

@@ -5,3 +5,7 @@ rumps>=0.4.0; sys_platform=="darwin"
 pyobjc-framework-WebKit>=9.0; sys_platform=="darwin"
 pystray>=0.19.0; sys_platform=="win32"
 pywebview>=5.0; sys_platform=="win32"
+cryptography>=44
+pycaw>=20251023; sys_platform=="win32"
+winrt-Windows.Media.Control; sys_platform=="win32"
+winrt-Windows.Foundation; sys_platform=="win32"

@@ -1,0 +1,83 @@
+import asyncio
+import json
+import os
+import sys
+import uuid
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+import studio_mcp as tools
+import studio_profiles as profiles
+
+
+def test_stdio_generates_android_example(tmp_path):
+    async def run():
+        params = StdioServerParameters(command=sys.executable, args=["studio_mcp.py"],
+                                       env={"DECKBRIDGE_STATE_DIR": str(tmp_path)})
+        async with stdio_client(params) as (reader, writer):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                result = await session.call_tool("create_profile", {"name": "Media"})
+                assert not result.isError
+                denied = await session.call_tool("run_authorized", {
+                    "action_id": "unlisted", "request_id": str(uuid.uuid4()),
+                })
+                assert json.loads(denied.content[0].text)["error"] == "not_allowed"
+    asyncio.run(run())
+    data = profiles.load(tmp_path / "studio" / "draft.deckbridge")
+    assert len(data["deck"]["pages"][0]["buttons"]) == 6
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        Path("Media.deckbridge").write_bytes(profiles.encode(data))
+
+
+def test_edit_is_validated_and_cannot_change_published_copy(tmp_path, monkeypatch):
+    monkeypatch.setenv("DECKBRIDGE_STATE_DIR", str(tmp_path))
+    created = tools.create_profile("Work")
+    profile = tools.read_profile()["profile"]
+    page = profile["deck"]["pages"][0]
+    page["name"] = "Office"
+    revision = tools.edit_profile(created["sha256"], "page", page)["sha256"]
+    button = page["buttons"][0]
+    button["label"] = "Back"
+    revision = tools.edit_profile(revision, "button", button)["sha256"]
+    knob = profile["deck"]["knobs"][0]
+    knob["label"] = "Master"
+    updated = tools.edit_profile(revision, "knob", knob)
+    with pytest.raises(ValueError, match="Stale"):
+        tools.edit_profile(revision, "profile", profile)
+    button["intentId"] = "deck.intent.unsupported"
+    with pytest.raises(ValueError):
+        tools.edit_profile(updated["sha256"], "button", button)
+    assert tools.read_profile()["sha256"] == updated["sha256"]
+    assert not (tmp_path / "studio" / "studio.sqlite3").exists()
+
+
+def test_mcp_uses_only_local_action_and_deduplicates(tmp_path, monkeypatch):
+    monkeypatch.setenv("DECKBRIDGE_STATE_DIR", str(tmp_path))
+    folder = tmp_path / "studio"
+    folder.mkdir()
+    action = {"type": "media", "action": "mute"}
+    catalog = {"mcp": {"quiet": action}}
+    (folder / "catalog.json").write_text(json.dumps(catalog))
+    dispatch = Mock()
+    monkeypatch.setattr(tools.desktop, "dispatch", dispatch)
+    key = str(uuid.uuid4())
+    assert tools.run_authorized("quiet", key)["ok"]
+    assert tools.run_authorized("quiet", key)["ok"]
+    dispatch.assert_called_once_with(action, catalog)
+
+
+def test_draft_rejects_credential_fields_and_duplicate_ids():
+    deck = profiles.example("Work")
+    buttons = deck["deck"]["pages"][0]["buttons"]
+    buttons[1]["id"] = buttons[0]["id"]
+    with pytest.raises(ValueError):
+        profiles.encode(deck)
+    deck = profiles.example("Work")
+    deck["deck"]["token"] = "not a deck field"
+    with pytest.raises(ValueError):
+        profiles.encode(deck)
