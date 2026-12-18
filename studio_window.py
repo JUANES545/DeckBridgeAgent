@@ -1,8 +1,11 @@
 """Local-only Studio controls; the HTTP API cannot grant or withdraw consent."""
 import hashlib
+import json
+import queue
 import sqlite3
 import sys
 import tempfile
+import threading
 import time
 import tkinter as tk
 from pathlib import Path
@@ -18,6 +21,8 @@ def check_bundle(expected_version=None):
     """Smoke check run inside each windowed executable without opening a listener."""
     from studio import studio_version
     from studio_state import StudioState, identity
+    import studio_editor
+    import websocket
     if expected_version and studio_version() != expected_version:
         raise RuntimeError("Studio metadata does not match the build")
     if sys.platform == "win32":
@@ -76,6 +81,12 @@ def launch(*, allow_legacy: bool) -> bool:
             root.destroy()
 
     ttk.Button(pane, text="Activar Studio", command=activate).pack(fill="x", pady=4)
+    def edit_offline():
+        from studio_editor import open_editor
+        editor = open_editor(root, state_dir())
+        if editor:
+            editor.grab_set()
+    ttk.Button(pane, text="Editar perfil sin conexión…", command=edit_offline).pack(fill="x", pady=4)
     if allow_legacy:
         ttk.Separator(pane).pack(fill="x", pady=12)
         ttk.Button(pane, text="Usar LAN clásica (HTTP)…", command=start_legacy).pack(fill="x")
@@ -139,13 +150,52 @@ def show(host, owner=None):
             messagebox.showerror("No se pudo compartir el perfil", type(exc).__name__, parent=root)
 
     def withdraw():
+        state.publish(None)
+
+    def review():
         with state.lock:
-            state.config = None
+            if state.pending is None:
+                return
+            proposal = json.loads(state.pending)
+            revision = state.proposal["revision"]
+        decision = messagebox.askyesnocancel(
+            "Perfil recibido", f"{proposal['name']} · Páginas: {len(proposal['deck']['pages'])}\n"
+            f"SHA-256: {revision}\n\n¿Guardar una copia y compartir esta revisión? "
+            "No se ejecutarán las acciones. No para rechazar, Cancelar para revisar después.",
+            parent=root, default="cancel")
+        if decision is not None:
+            try:
+                state.review(revision, decision)
+            except (ValueError, OSError, sqlite3.Error) as exc:
+                messagebox.showerror("No se pudo aplicar la revisión", str(exc), parent=root)
+
+    def edit():
+        from studio_editor import open_editor
+        editor = open_editor(root, host.folder)
+        if editor:
+            editor.grab_set()
+
+    updates = queue.SimpleQueue()
+
+    def check_versions():
+        from update_checker import coordinated_versions
+        update_button.configure(state="disabled")
+        threading.Thread(target=lambda: updates.put(coordinated_versions()), daemon=True).start()
 
     buttons = [ttk.Button(row, text=label, command=command) for label, command in (
         ("Vincular", pair), ("Olvidar", revoke), ("Compartir perfil…", share), ("Retirar", withdraw))]
     for button in buttons:
         button.pack(side="left", padx=4)
+    diagnostics = ttk.Label(pane, wraplength=420)
+    diagnostics.pack(anchor="w", pady=8)
+    if not host.peer:
+        tools = ttk.Frame(pane)
+        tools.pack(fill="x")
+        ttk.Button(tools, text="Editar perfil…", command=edit).pack(side="left", padx=4)
+        review_button = ttk.Button(tools, text="Revisar propuesta…", command=review, state="disabled")
+        review_button.pack(side="left", padx=4)
+        update_button = ttk.Button(tools, text="Consultar versiones", command=check_versions)
+        update_button.pack(side="left", padx=4)
     ttk.Button(pane, text="Detener Studio", command=root.destroy).pack(fill="x", pady=(12, 0))
 
     def refresh():
@@ -153,6 +203,17 @@ def show(host, owner=None):
         invitation = state.invitation
         remaining = int(invitation[1] - time.monotonic()) if invitation else 0
         shared = state.config is not None
+        last = state.last_contact
+        ago = f"Hace {int(time.monotonic() - last)} s" if last is not None else "Sin solicitudes autenticadas"
+        diagnostics.configure(text=f"Protocolo 1 · {ago} · Revisión: {(state.revision or '—')[:12]}")
+        if not host.peer:
+            review_button.configure(state="normal" if state.pending else "disabled")
+            if not updates.empty():
+                versions = updates.get()
+                update_button.configure(state="normal")
+                messagebox.showinfo("Versiones publicadas", f"Este agente: {studio_version()}\n"
+                                    f"Agent: {versions['agent'] or 'No disponible'}\n"
+                                    f"Android: {versions['android'] or 'No disponible'}", parent=root)
         if paired or remaining <= 0:
             image.configure(image="")
             image.photo = None

@@ -22,6 +22,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+import studio_profiles
+
 
 def state_dir() -> Path:
     return Path(os.environ.get("DECKBRIDGE_STATE_DIR", Path.home() / ".deckbridge")).expanduser() / "studio"
@@ -66,6 +68,10 @@ class StudioState:
         self.lock = threading.RLock()
         self.invitation = None
         self.config: bytes | None = None
+        self.proposal: dict | None = None
+        self.pending: bytes | None = None
+        self.revision: str | None = None
+        self.last_contact = None
         with closing(sqlite3.connect(self.database)) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS phone (host TEXT PRIMARY KEY, verifier BLOB NOT NULL);
@@ -107,7 +113,43 @@ class StudioState:
     def forget(self) -> None:
         with self.lock, closing(sqlite3.connect(self.database)) as db, db:
             db.execute("DELETE FROM phone WHERE host=?", (self.host_id,))
-            self.invitation = self.config = None
+            self.invitation = self.config = self.revision = None
+            self.pending = self.proposal = self.last_contact = None
+
+    def publish(self, raw: bytes | None):
+        with self.lock:
+            if raw is not None and not self.paired():
+                raise ValueError("Pair a phone first")
+            if self.pending is not None:
+                self.proposal["status"] = "conflict"
+                self.pending = None
+            self.config = raw
+            self.revision = hashlib.sha256(raw).hexdigest() if raw is not None else None
+
+    def propose(self, base, raw: bytes) -> tuple[int, dict]:
+        with self.lock:
+            if base != self.revision:
+                return 409, {"ok": False, "error": "revision_conflict"}
+            if self.pending is not None and raw != self.pending:
+                return 409, {"ok": False, "error": "pending_review"}
+            revision = hashlib.sha256(raw).hexdigest()
+            self.proposal = {"revision": revision, "status": "pending"}
+            self.pending = raw
+            return 202, {"ok": True, "pending": True, "revision": revision}
+
+    def review(self, revision: str, accept: bool):
+        with self.lock:
+            if self.pending is None or self.proposal["revision"] != revision or not self.paired():
+                raise ValueError("Proposal has changed")
+            if accept:
+                path = self.database.parent / f"received-{revision}.deckbridge"
+                if not path.exists():
+                    studio_profiles.write(path, self.pending)
+                elif path.read_bytes() != self.pending:
+                    raise ValueError("Received file already exists with different contents")
+                self.config, self.revision = self.pending, revision
+            self.pending = None
+            self.proposal["status"] = "accepted" if accept else "rejected"
 
     def authorized(self, header: str) -> bool:
         if not header.startswith("Bearer "):

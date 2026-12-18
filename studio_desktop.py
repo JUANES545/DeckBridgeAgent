@@ -11,14 +11,25 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
+from studio_integrations import mixer, obs
+
 
 def policy(folder: Path) -> dict:
     try:
         data = json.loads((folder / "catalog.json").read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {}
-    if not isinstance(data, dict) or data.keys() - {"apps", "obs_hotkeys", "active_app", "mcp"}:
+    if not isinstance(data, dict) or data.keys() - {"apps", "obs_hotkeys", "active_app", "mcp", "obs", "mixer"}:
         raise ValueError("Invalid Studio catalog")
+    if type(data.get("mixer", False)) is not bool:
+        raise ValueError("Invalid mixer opt-in")
+    if "obs" in data:
+        config = data["obs"]
+        if (not isinstance(config, dict) or config.keys() - {"scenes", "port"}
+                or type(config.get("port", 4455)) is not int or not 1 <= config.get("port", 4455) <= 65535
+                or not isinstance(config.get("scenes"), list)
+                or not all(isinstance(s, str) and s.strip() for s in config["scenes"])):
+            raise ValueError("Invalid OBS scene catalog")
     if type(data.get("active_app", False)) is not bool:
         raise ValueError("Invalid active_app opt-in")
     for group in ("apps", "obs_hotkeys", "mcp"):
@@ -154,11 +165,22 @@ def status(catalog: dict, *, integration=False) -> dict:
     if catalog.get("active_app") is True and not integration:
         foreground = optional(active_app)
         capabilities.append("active_app")
+    obs_state = None
+    channels = []
+    if not integration and "obs" in catalog:
+        obs_state = optional(lambda: obs(catalog["obs"])) or {"connected": False, "scene": None,
+                                                              "scenes": [], "recording": None, "streaming": None}
+        if obs_state["scenes"]:
+            capabilities.append("obs_scene")
+    if not integration and catalog.get("mixer") is True and sys.platform == "win32":
+        channels = optional(mixer) or []
+        if channels:
+            capabilities.append("mixer_set")
     if integration:
         apps, hotkeys, capabilities = [], [], ["test_echo"]
     return {"agent_os": "windows" if sys.platform == "win32" else "darwin",
             "capabilities": capabilities, "volume": level, "muted": muted, "playback": player,
-            "active_app": foreground, "apps": apps, "obs_hotkeys": hotkeys}
+            "active_app": foreground, "apps": apps, "obs_hotkeys": hotkeys, "obs": obs_state, "mixer": channels}
 
 
 def valid_keys(keys) -> bool:
@@ -169,6 +191,16 @@ def valid_keys(keys) -> bool:
 
 def dispatch(action: dict, catalog: dict) -> None:
     kind = action.get("type")
+    if kind == "obs_scene":
+        if "obs" not in catalog or action.keys() != {"type", "scene"} or not isinstance(action["scene"], str):
+            raise PermissionError("OBS scene control not enabled")
+        obs(catalog["obs"], action["scene"])
+        return
+    if kind == "mixer_set":
+        if catalog.get("mixer") is not True:
+            raise PermissionError("Mixer not enabled")
+        mixer(action)
+        return
     if kind == "volume_set":
         level = action.get("volume")
         if type(level) is not int or not 0 <= level <= 100:

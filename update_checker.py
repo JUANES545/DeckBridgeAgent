@@ -106,11 +106,11 @@ def _write_dismissed(version: str) -> None:
         _LOG.debug("update: could not write dismissed state: %s", e)
 
 
-def _fetch_latest() -> Optional[tuple[str, str]]:
+def _fetch_latest(api_url: str = _API_URL) -> Optional[tuple[str, str]]:
     """Returns (version_str, html_url) or None on any error."""
     try:
         req = urllib.request.Request(
-            _API_URL,
+            api_url,
             headers={
                 "Accept": "application/vnd.github+json",
                 "User-Agent": "DeckBridgeAgent/update-checker",
@@ -126,6 +126,14 @@ def _fetch_latest() -> Optional[tuple[str, str]]:
     except Exception as e:
         _LOG.debug("update: fetch failed (%s)", type(e).__name__)
         return None
+
+
+def coordinated_versions() -> dict[str, str | None]:
+    result = {}
+    for key, repo in (("agent", _REPO), ("android", "JUANES545/DeckBridge")):
+        release = _fetch_latest(f"https://api.github.com/repos/{repo}/releases/latest")
+        result[key] = release[0] if release and _parse_version(release[0]) != (0,) else None
+    return result
 
 
 def _check_once(on_update: Callable[[str, str], None]) -> None:

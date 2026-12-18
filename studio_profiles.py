@@ -4,7 +4,9 @@ from __future__ import annotations
 import base64
 import io
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 
 from PIL import Image
@@ -82,29 +84,35 @@ def validate_style(style: dict) -> None:
 
 def validate_steps(gestures: dict) -> None:
     require(isinstance(gestures, dict) and bool(gestures)
-            and gestures.keys() <= {"tap", "double", "long"}, "gestures")
+            and gestures.keys() <= {"tap", "double", "long", "alternate", "press", "release"}, "gestures")
+    if gestures.keys() & {"press", "release"}:
+        require(gestures.keys() <= {"press", "release"}, "press/release gestures")
     for steps in gestures.values():
         require(isinstance(steps, list) and 1 <= len(steps) <= 8, "step count")
         for step in steps:
             require(isinstance(step, dict) and isinstance(step.get("intentId"), str)
                     and integer(step.get("waitMs"), 0, 5000), "step")
+            require(integer(step.get("repeat", 1), 1, 4)
+                    and step.get("condition", "muted") in ("muted", "unmuted", "playing", "paused"), "step options")
+            keys = step.keys() - {"repeat", "condition"}
             intent = step["intentId"]
             field = STUDIO_FIELDS.get(intent)
             if field is None:
-                require(intent in STEP_IDS and step.keys() == {"intentId", "waitMs"}, "step intent")
+                require(intent in STEP_IDS and keys == {"intentId", "waitMs"}, "step intent")
                 continue
-            require(step.keys() == {"intentId", "waitMs", field}, "Studio step fields")
+            require(keys == {"intentId", "waitMs", field}, "Studio step fields")
             value = step[field]
             if field == "volume":
                 require(integer(value, 0, 100), "Studio volume")
             else:
                 require(isinstance(value, str) and bool(ID.fullmatch(value)), "Studio catalog ID")
-        require(sum(step["waitMs"] for step in steps) <= 15000, "sequence duration")
+        require(sum(step.get("repeat", 1) for step in steps) <= 8, "execution count")
+        require(sum(step["waitMs"] * step.get("repeat", 1) for step in steps) <= 15000, "sequence duration")
 
 
 def validate_control(item: dict, index: int, knob: bool, ids: set[str]) -> None:
     keys = CONTROL | (GESTURES if knob else ACTION)
-    optional = {"iconToken"} if knob else {"iconToken", "color", "gestures"}
+    optional = {"iconToken"} if knob else {"iconToken", "color", "activeColor", "gestures", "toggle", "folderPageId"}
     require(isinstance(item, dict) and item.keys() - optional == keys, "control fields")
     name = item["id"]
     require(isinstance(name, str) and bool(ID.fullmatch(name)) and not name.startswith("audio_")
@@ -120,10 +128,14 @@ def validate_control(item: dict, index: int, knob: bool, ids: set[str]) -> None:
         if not ID.fullmatch(token):
             require(not knob, "knob icon")
             validate_image(token, 256)
-    if "color" in item:
-        require(isinstance(item["color"], str) and bool(re.fullmatch(r"#[a-fA-F0-9]{6}", item["color"])), "color")
+    for key in item.keys() & {"color", "activeColor"}:
+        require(isinstance(item[key], str) and bool(re.fullmatch(r"#[a-fA-F0-9]{6}", item[key])), key)
     if "gestures" in item:
         validate_steps(item["gestures"])
+    toggle = item.get("toggle", False)
+    gestures = item.get("gestures", {})
+    require(type(toggle) is bool and toggle == ("alternate" in gestures)
+            and (not toggle or "tap" in gestures), "toggle")
     if knob:
         require(name == KNOBS[index], "knob ID")
         for key in GESTURES:
@@ -146,7 +158,8 @@ def encode(profile: dict) -> bytes:
     require(isinstance(pages, list) and 1 <= len(pages) <= 10
             and integer(deck["activePageIndex"], 0, len(pages) - 1), "pages")
     ids = set()
-    for page in pages:
+    locations = {}
+    for number, page in enumerate(pages):
         require(isinstance(page, dict) and {"buttons"} <= page.keys() <= {"name", "buttons", "columns", "rows"}
                 and ("name" not in page or (string(page["name"], 64) and bool(page["name"].strip()))), "page")
         w, h = page.get("columns", 3), page.get("rows", 3)
@@ -154,6 +167,13 @@ def encode(profile: dict) -> bytes:
                 and len(page["buttons"]) == w * h, "grid")
         for i, item in enumerate(page["buttons"]):
             validate_control(item, i, False, ids)
+            locations[item["id"]] = number
+    for number, page in enumerate(pages):
+        for button in page["buttons"]:
+            if "folderPageId" in button:
+                target = button["folderPageId"]
+                require(isinstance(target, str) and target in locations and locations[target] != number
+                        and "gestures" not in button, "folder target")
     require(isinstance(deck["knobs"], list) and len(deck["knobs"]) == 3, "knobs")
     for i, item in enumerate(deck["knobs"]):
         validate_control(item, i, True, ids)
@@ -162,18 +182,31 @@ def encode(profile: dict) -> bytes:
     return raw
 
 
-def load(path: Path) -> dict:
-    def unique(pairs):
-        obj = dict(pairs)
-        require(len(obj) == len(pairs), "duplicate key")
-        return obj
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate key")
+    return obj
 
+
+def load(path: Path) -> dict:
     with path.open("rb") as file:
         raw = file.read(MAX_BYTES + 1)
     require(len(raw) <= MAX_BYTES, "size")
     profile = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
     encode(profile)
     return profile
+
+
+def write(path: Path, raw: bytes) -> None:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        try:
+            tmp.write(raw)
+            tmp.close()
+            os.replace(tmp.name, path)
+        finally:
+            tmp.close()
+            Path(tmp.name).unlink(missing_ok=True)
 
 
 def example(name: str) -> dict:

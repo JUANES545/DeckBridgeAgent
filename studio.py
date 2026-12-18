@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -78,10 +79,7 @@ class StudioServer(ThreadingHTTPServer):
         desktop.dispatch(action, self.catalog)
 
     def share(self, raw: bytes) -> None:
-        with self.state.lock:
-            if not self.state.paired():
-                raise ValueError("Pair a phone first")
-            self.state.config = raw
+        self.state.publish(raw)
 
     def test_invitation(self) -> Path:
         if not self.peer:
@@ -119,6 +117,8 @@ class StudioHandler(BaseHTTPRequestHandler):
         raw = b"" if body is None else body if isinstance(body, bytes) else json.dumps(body).encode()
         self.send_response(code)
         self.send_header("Cache-Control", "no-store")
+        if self.path == BASE + "/config" and code == 200:
+            self.send_header("ETag", f'"{hashlib.sha256(raw).hexdigest()}"')
         if code != 204:
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
@@ -130,7 +130,10 @@ class StudioHandler(BaseHTTPRequestHandler):
 
     def authenticated(self):
         headers = self.headers.get_all("Authorization", [])
-        return len(headers) == 1 and self.server.state.authorized(headers[0])
+        if len(headers) != 1 or not self.server.state.authorized(headers[0]):
+            return False
+        self.server.state.last_contact = time.monotonic()
+        return True
 
     def do_GET(self):
         if self.headers.get("Content-Length", "0") != "0" or "Transfer-Encoding" in self.headers:
@@ -146,19 +149,27 @@ class StudioHandler(BaseHTTPRequestHandler):
         if self.path == BASE + "/config":
             return self.reply(200 if data else 204, data)
         snapshot = desktop.status(self.server.catalog, integration=self.server.peer is not None)
+        if not self.server.peer:
+            snapshot["capabilities"].append("profile_sync")
+        with state.lock:
+            snapshot.update(config_revision=state.revision,
+                            config_proposal=state.proposal.copy() if state.proposal else None)
         self.reply(200, {"ok": True, "protocol": 1, "agent_version": studio_version(), "host_id": state.host_id, **snapshot})
 
     def do_POST(self):
         state = self.server.state
-        if self.path not in (BASE + "/action", BASE + "/pair"):
+        config = self.path == BASE + "/config"
+        if self.path not in (BASE + "/action", BASE + "/pair", BASE + "/config"):
             return self.reply(404, {"ok": False, "error": "not_found"}, close=True)
+        if config and not self.authenticated():
+            return self.reply(401, {"ok": False, "error": "unauthorized"}, close=True)
         try:
             if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
                 raise ValueError
             length = int(self.headers["Content-Length"])
-            if not 0 < length <= 32768:
+            if not 0 < length <= (profiles.MAX_BYTES + 1024 if config else 32768):
                 raise ValueError
-            data = json.loads(self.rfile.read(length).decode("utf-8"))
+            data = json.loads(self.rfile.read(length).decode("utf-8"), object_pairs_hook=profiles.unique)
             if not isinstance(data, dict):
                 raise ValueError
         except (ValueError, RecursionError):
@@ -170,10 +181,22 @@ class StudioHandler(BaseHTTPRequestHandler):
             if self.server.peer:
                 (self.server.folder / "invite.uri").unlink(missing_ok=True)
             return self.reply(200, {"ok": True, "token": token, "host_id": state.host_id})
+        if config:
+            if self.server.peer:
+                return self.reply(403, {"ok": False, "error": "not_allowed"})
+            try:
+                if data.keys() != {"profile", "base_revision"}:
+                    raise ValueError
+                raw = profiles.encode(data["profile"])
+            except (ValueError, RecursionError):
+                return self.reply(400, {"ok": False, "error": "invalid_profile"})
         with state.lock:
             if not self.authenticated():
                 return self.reply(401, {"ok": False, "error": "unauthorized"})
-            result = state.perform("phone", data.get("id"), data.get("action"), self.server.dispatch)
+            if config:
+                result = state.propose(data["base_revision"], raw)
+            else:
+                result = state.perform("phone", data.get("id"), data.get("action"), self.server.dispatch)
         self.reply(*result)
 
 
@@ -182,7 +205,7 @@ def console(host: StudioServer) -> None:
 
     state = host.state
     print(f"Studio HTTPS {host.server_address} | Host SHA-256: {state.host_id}")
-    print("pair | forget | share | withdraw | quit")
+    print("pair | forget | share | review | withdraw | quit")
     if host.peer:
         print("Test peer only: invite-file creates a private invitation for 120 seconds.")
     while True:
@@ -202,8 +225,18 @@ def console(host: StudioServer) -> None:
             elif cmd == "forget" and input("Revoke the phone? Type REVOKE: ") == "REVOKE":
                 state.forget()
             elif cmd == "withdraw":
+                state.publish(None)
+            elif cmd == "review":
                 with state.lock:
-                    state.config = None
+                    if not state.pending:
+                        print("No proposal pending.")
+                        continue
+                    name = json.loads(state.pending)["name"]
+                    revision = state.proposal["revision"]
+                print("Incoming profile:", ascii(name), revision)
+                decision = input("Save and share this snapshot? ACCEPT / REJECT / cancel: ")
+                if decision in ("ACCEPT", "REJECT"):
+                    state.review(revision, decision == "ACCEPT")
             elif cmd == "share":
                 if not state.paired():
                     raise ValueError("Pair a phone first")

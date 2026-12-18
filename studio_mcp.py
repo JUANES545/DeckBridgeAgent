@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import os
-import tempfile
 from typing import Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -17,15 +15,7 @@ app = FastMCP("DeckBridge Studio")
 
 def save(profile: dict) -> dict:
     raw = profiles.encode(profile)
-    folder = state_dir()
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as tmp:
-        tmp.write(raw)
-    try:
-        os.replace(tmp.name, folder / "draft.deckbridge")
-    finally:
-        if os.path.exists(tmp.name):
-            os.unlink(tmp.name)
+    profiles.write(state_dir() / "draft.deckbridge", raw)
     return {"name": profile["name"], "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
 
 

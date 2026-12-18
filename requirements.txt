@@ -9,3 +9,4 @@ cryptography>=44
 pycaw>=20251023; sys_platform=="win32"
 winrt-Windows.Media.Control; sys_platform=="win32"
 winrt-Windows.Foundation; sys_platform=="win32"
+websocket-client>=1.8,<2

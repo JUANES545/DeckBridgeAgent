@@ -52,8 +52,31 @@ def test_tls_pair_status_receipts_and_revocation(tmp_path, monkeypatch):
             assert code == 200 and snapshot["volume"] == 41 and snapshot["active_app"] is None
             assert snapshot["protocol"] == 1 and snapshot["agent_version"].endswith("-dev")
             assert request("config", token=token) == (204, None)
+            profile = studio.profiles.example("Phone")
+            proposal = {"base_revision": None, "profile": profile}
+            assert request("config", proposal)[0] == 401
+            code, review = request("config", proposal, token)
+            assert code == 202 and review["pending"]
+            assert request("config", token=token) == (204, None)
+            assert request("config", {**proposal, "profile": studio.profiles.example("Other")}, token)[0] == 409
+            host.state.review(review["revision"], False)
+            assert request("status", token=token)[1]["config_proposal"]["status"] == "rejected"
+            assert request("config", proposal, token)[0] == 202
             host.share(b'{"name":"Media"}')
+            assert request("status", token=token)[1]["config_proposal"]["status"] == "conflict"
+            with pytest.raises(ValueError):
+                host.state.review(review["revision"], True)
+            assert request("config", proposal, token)[0] == 409
             assert request("config", token=token) == (200, {"name": "Media"})
+            proposal["base_revision"] = host.state.revision
+            assert request("config", proposal, token)[0] == 202
+            host.state.review(review["revision"], True)
+            conn.request("GET", "/studio/v1/config", headers={"Authorization": "Bearer " + token})
+            response = conn.getresponse()
+            assert response.getheader("ETag") == f'"{review["revision"]}"'
+            assert json.loads(response.read()) == profile
+            assert studio.profiles.load(tmp_path / f"received-{review['revision']}.deckbridge") == profile
+            assert request("status", token=token)[1]["config_proposal"]["status"] == "accepted"
             body = {"id": str(uuid.uuid4()), "action": {"type": "volume_set", "volume": 25}}
             assert request("action", body)[0] == 401
             for _ in range(2):
