@@ -183,6 +183,7 @@ jobs:
         run: |
           python -m compileall -q *.py tests
           python -m pytest -q
+          node tests/companion_polling.cjs
 
       - name: Build .exe (onedir, windowed for Inno Setup)
         env:
@@ -257,11 +258,10 @@ jobs:
           DECKBRIDGE_CI_PREVIEW: '1'
         run: |
           $folder = Join-Path $env:RUNNER_TEMP 'StudioPreview'
-          Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -ErrorAction SilentlyContinue | Select-Object Name
           $setup = Get-Item 'DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe'
           $install = Start-Process $setup.FullName -ArgumentList "/CURRENTUSER /VERYSILENT /NORESTART /SUPPRESSMSGBOXES /DIR=`"$folder`"" -PassThru -Wait
           if ($install.ExitCode -ne 0) { throw "Setup exit $($install.ExitCode)" }
-          $process = Start-Process "$folder\DeckBridge.exe" -ArgumentList '--desktop-test' -PassThru
+          $process = [System.Diagnostics.Process]::Start("$folder\DeckBridge.exe", '--desktop-test')
           if (!$process.WaitForExit(150000)) { throw 'Preview did not close' }
           if (Test-Path "$env:RUNNER_TEMP\companion-stderr.txt") {
             Get-Content "$env:RUNNER_TEMP\companion-stderr.txt" -Tail 40
@@ -269,7 +269,9 @@ jobs:
           $report = Get-Content "$env:RUNNER_TEMP\desktop-measurements.json" -Raw
           Write-Host $report
           $samples = $report | ConvertFrom-Json
-          if ($process.ExitCode -ne 0 -or $samples.Count -ne 5 -or $samples.error) { throw 'Preview lifecycle failed' }
+          if ($process.ExitCode -ne 0) { throw "Preview exited with $($process.ExitCode)" }
+          if ($samples | Where-Object { $_.error }) { throw 'Preview reported an error' }
+          if (($samples.phase -join ',') -ne 'idle,open1,closed1,open2,closed2') { throw 'Incomplete preview measurements' }
           if (Get-NetTCPConnection -LocalPort 18767 -State Listen -ErrorAction SilentlyContinue) { throw 'Listener still active' }
 
       - name: Upload isolated Windows preview
