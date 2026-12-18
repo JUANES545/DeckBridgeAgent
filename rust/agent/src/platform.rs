@@ -2,6 +2,8 @@ use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(target_os = "macos")]
+mod mac_outputs;
 use std::{
     io::{Read, Write},
     net::{SocketAddr, TcpStream},
@@ -207,6 +209,12 @@ pub fn native_audio(action: &Value) -> Result<Value> {
 mod windows_sensors;
 
 pub fn sensor(action: &Value) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    if action["type"] == "audio_output_select" {
+        return mac_outputs::outputs(Some(action["uid"].as_str().context("missing output UID")?));
+    } else if action["type"] == "status" && action["outputs"] == true {
+        return mac_outputs::outputs(None);
+    }
     #[cfg(windows)]
     if action["type"] == "status" && action["playback"] == true {
         return windows_sensors::playback();
@@ -262,6 +270,25 @@ fn audio(action: &Value) -> Result<Value> {
 
 pub fn status(policy: &Value) -> Value {
     let mut caps = vec!["test_echo"];
+    let mut hotkeys = Vec::new();
+    if crate::input::allowed() {
+        if policy["media"] == true {
+            caps.push("media");
+        }
+        if policy["shortcuts"] == true {
+            caps.extend(["combo", "key"]);
+            if let Some(entries) = policy["obs_hotkeys"].as_object() {
+                for (id, entry) in entries {
+                    if entry["label"].is_string() && entry["keys"].is_array() {
+                        hotkeys.push(json!({"id":id,"label":entry["label"]}));
+                    }
+                }
+                if !hotkeys.is_empty() {
+                    caps.push("obs_hotkey");
+                }
+            }
+        }
+    }
     let mut apps = Vec::new();
     if let Some(entries) = policy["apps"].as_object() {
         for (id, entry) in entries {
@@ -311,8 +338,17 @@ pub fn status(policy: &Value) -> Value {
     } else {
         None
     };
+    let outputs = if cfg!(target_os = "macos") && policy["audio"] == true {
+        audio(&json!({"type":"status","outputs":true})).unwrap_or_else(|_| json!([]))
+    } else {
+        json!([])
+    };
+    if outputs.as_array().is_some_and(|o| !o.is_empty()) {
+        caps.push("audio_output_select");
+    }
     json!({"agent_os":if cfg!(windows){"windows"}else{"darwin"},"capabilities":caps,"apps":apps,"obs":obs,
-        "volume":levels["volume"],"muted":levels["muted"],"active_app":active,"playback":playback,"obs_hotkeys":[],"mixer":channels})
+        "audio_outputs":outputs,
+        "volume":levels["volume"],"muted":levels["muted"],"active_app":active,"playback":playback,"obs_hotkeys":hotkeys,"mixer":channels})
 }
 
 fn foreground() -> Result<String> {
@@ -343,6 +379,18 @@ pub fn dispatch(policy: &Value, action: &Value) -> Result<(), (u16, &'static str
             .is_some_and(|o| o.len() == 2 && o.contains_key(key))
     };
     match action["type"].as_str() {
+        Some("audio_output_select")
+            if cfg!(target_os = "macos") && policy["audio"] == true && exact("uid") =>
+        {
+            if !action["uid"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty() && s.len() <= 512)
+            {
+                return Err((400, "invalid_action"));
+            }
+            audio(action).map(|_| ()).map_err(|_| failed)
+        }
+        Some("combo" | "key" | "media" | "obs_hotkey") => crate::input::dispatch(policy, action),
         Some("test_echo") => crate::studio::echo(action),
         Some("app_launch") if exact("app_id") => {
             let id = action["app_id"].as_str().ok_or(denied)?;

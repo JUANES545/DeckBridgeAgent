@@ -1,5 +1,5 @@
 //! Legacy contract preview: local test endpoints only. Approval belongs to the console.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     body::Bytes,
@@ -33,14 +33,90 @@ fn now() -> u64 {
 }
 struct Session {
     body: Value,
+    display: String,
     expires: Instant,
 }
 #[derive(Default)]
 pub struct Legacy {
     sessions: HashMap<String, Session>,
     token: Option<String>,
+    paired: Option<Value>,
+    state: Option<crate::state::Owner>,
+    pub media: bool,
+    pub shortcuts: bool,
+    pub audio: bool,
 }
 impl Legacy {
+    pub fn open(owner: crate::state::Owner) -> Result<Self> {
+        let file = owner.folder.join("paired_device.json");
+        ensure!(!file.is_symlink(), "invalid pairing path");
+        let mut db = Self::default();
+        if file.try_exists()? {
+            let mut record = deck_core::parse(&deck_core::read(&file)?)?;
+            let token = record
+                .as_object_mut()
+                .context("device record")?
+                .remove("pair_token")
+                .context("token")?;
+            let secret = token
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .context("pair token")?;
+            ensure!(
+                record["mobile_device_id"].is_string() && record["paired_at_ms"].is_u64(),
+                "device record"
+            );
+            db.token = Some(secret.into());
+            db.paired = Some(record);
+        }
+        db.state = Some(owner);
+        Ok(db)
+    }
+    pub fn unpair(&mut self) -> Result<()> {
+        if let Some(owner) = &self.state {
+            let file = owner.folder.join("paired_device.json");
+            if file.try_exists()? {
+                std::fs::remove_file(file)?;
+            }
+        }
+        *self = Self {
+            state: self.state.take(),
+            ..Self::default()
+        };
+        Ok(())
+    }
+    pub fn paired(&self) -> bool {
+        self.token.is_some()
+    }
+    pub fn pending(&mut self) -> Option<(String, String)> {
+        self.purge();
+        self.sessions
+            .values()
+            .filter(|s| s.body["status"] == PENDING && s.body["mobile_device_id"] != QR)
+            .max_by_key(|s| s.expires)
+            .map(|s| {
+                (
+                    s.display.clone(),
+                    s.body["pairing_code"].as_str().unwrap().into(),
+                )
+            })
+    }
+    pub fn qr(&mut self) -> Result<String> {
+        let session = self.create(QR)?;
+        Ok(format!(
+            "deckbridge://pair?h=127.0.0.1&p=8765&v=1&sid={}",
+            session["session_id"].as_str().unwrap()
+        ))
+    }
+    pub fn has_qr(&self) -> bool {
+        self.sessions
+            .values()
+            .any(|s| s.body["mobile_device_id"] == QR && s.body["status"] == PENDING)
+    }
+    pub fn cancel_qr(&mut self) {
+        self.sessions
+            .retain(|_, s| s.body["mobile_device_id"] != QR);
+    }
     fn purge(&mut self) {
         let instant = Instant::now();
         self.sessions.retain(|_, s| {
@@ -76,6 +152,7 @@ impl Legacy {
             id,
             Session {
                 body: body.clone(),
+                display: "Android".into(),
                 expires: Instant::now() + Duration::from_secs(900),
             },
         );
@@ -100,6 +177,20 @@ impl Legacy {
             return Ok(());
         }
         let token = format!("pt_{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
+        let mut record = json!({"mobile_device_id":s.body["mobile_device_id"],"mobile_display_name":s.display,"paired_at_ms":now()});
+        if let Some(owner) = &self.state {
+            use std::io::Write;
+            let mut tmp = tempfile::NamedTempFile::new_in(&owner.folder)?;
+            record["pair_token"] = token.clone().into();
+            tmp.write_all(&serde_json::to_vec(&record)?)?;
+            tmp.as_file().sync_all()?;
+            tmp.persist(owner.folder.join("paired_device.json"))?;
+            record.as_object_mut().unwrap().remove("pair_token");
+        }
+        self.paired = Some(record);
+        self.media = false;
+        self.audio = false;
+        self.shortcuts = false;
         s.body["pair_token"] = token.clone().into();
         s.body["status"] = "consumed".into();
         self.token = Some(token);
@@ -134,6 +225,12 @@ impl Legacy {
             .is_some_and(|(a, b)| bool::from(a.as_bytes().ct_eq(b.as_bytes())));
         let err = crate::state::error;
         if method == Method::GET {
+            if path == "/v1/pairing/host/status" {
+                return (
+                    200,
+                    json!({"ok":true,"agent_pairing_state":label,"paired_device":self.paired}),
+                );
+            }
             if path == "/health" {
                 let mut p = json!({"agent_state":label,"paired":paired,"action_requires_pair_token":paired});
                 if token.is_some() {
@@ -159,6 +256,26 @@ impl Legacy {
         }
         if method == Method::POST {
             let device = data["mobile_device_id"].as_str().unwrap_or("").trim();
+            let display: String = data["mobile_display_name"]
+                .as_str()
+                .unwrap_or("Android")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(120)
+                .collect();
+            if let Some(id) = path
+                .strip_prefix("/v1/pairing/host/qr-sessions/")
+                .and_then(|v| v.strip_suffix("/cancel"))
+            {
+                let Some(s) = self.sessions.get_mut(id) else {
+                    return err(404, "session_not_found");
+                };
+                if s.body["mobile_device_id"] != QR || s.body["status"] != PENDING {
+                    return err(400, "not_pending");
+                }
+                s.body["status"] = "cancelled".into();
+                return (200, json!({"ok":true}));
+            }
             if path == "/v1/pairing/sessions" || path == "/v1/pairing/host/qr-sessions" {
                 if device == QR {
                     return err(400, "invalid_device");
@@ -168,7 +285,11 @@ impl Legacy {
                 } else {
                     device
                 }) {
-                    Ok(v) => (200, v),
+                    Ok(v) => {
+                        let id = v["session_id"].as_str().unwrap();
+                        self.sessions.get_mut(id).unwrap().display = display;
+                        (200, v)
+                    }
                     Err(_) => err(400, "invalid_session"),
                 };
             }
@@ -184,6 +305,7 @@ impl Legacy {
                 }
                 if op == "claim" && s.body["mobile_device_id"] == QR {
                     s.body["mobile_device_id"] = device.into();
+                    s.display = display;
                 }
                 if s.body["mobile_device_id"] != device {
                     return err(409, "device_mismatch");
@@ -202,13 +324,39 @@ impl Legacy {
                 if crate::studio::echo(data).is_ok() {
                     return (200, json!({"ok":true}));
                 }
+                if self.state.is_some() {
+                    let policy =
+                        json!({"media":self.media,"shortcuts":self.shortcuts,"audio":self.audio});
+                    return match crate::platform::dispatch(&policy, data) {
+                        Ok(()) => (200, json!({"ok":true})),
+                        Err((code, message)) => err(code, message),
+                    };
+                }
                 return err(403, "actions_disabled");
             }
         }
         err(404, "not_found")
     }
 }
-type Shared = Arc<Mutex<Legacy>>;
+pub type Shared = Arc<Mutex<Legacy>>;
+pub async fn run_local(
+    folder: &std::path::Path,
+    ready: impl FnOnce(Shared),
+    stop: tokio::sync::oneshot::Receiver<()>,
+) -> Result<()> {
+    let tcp = tokio::net::TcpListener::bind("127.0.0.1:8765").await?;
+    let udp = UdpSocket::bind("127.0.0.1:8766").await?;
+    let state = Arc::new(Mutex::new(Legacy::open(crate::state::Owner::acquire(
+        folder,
+    )?)?));
+    ready(state.clone());
+    tokio::select! {
+        result=axum::serve(tcp,router(state))=>result?,
+        result=discover(udp,8765)=>result?,
+        _=stop=>{}
+    }
+    Ok(())
+}
 async fn request(
     State(s): State<Shared>,
     method: Method,
@@ -392,6 +540,24 @@ fn claim_requires_local_approval_and_matches_device() {
             .0,
             status
         );
+    }
+
+    #[test]
+    fn pairing_survives_only_in_selected_preview_folder() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let open = || Legacy::open(crate::state::Owner::acquire(dir.path())?);
+        let mut db = open()?;
+        let s = db.create("test")?;
+        db.respond(s["pairing_code"].as_str().unwrap(), true)?;
+        let old = db.token.take();
+        drop(db);
+        let mut restored = open()?;
+        assert!(restored.paired() && restored.token == old);
+        assert!(!restored.media && !restored.shortcuts && !restored.audio);
+        restored.unpair()?;
+        drop(restored);
+        assert!(!open()?.paired());
+        Ok(())
     }
     db.respond(code, true).unwrap();
     assert!(db.token.is_some());

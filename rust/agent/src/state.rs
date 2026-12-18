@@ -75,6 +75,10 @@ pub struct State {
     pub proposal: Option<Value>,
     pub pending: Option<Vec<u8>>,
     pub last_contact: Option<Instant>,
+    pub media: bool,
+    pub shortcuts: bool,
+    pub audio: bool,
+    pub last_result: Option<(u16, Instant)>,
 }
 impl State {
     pub fn open(owner: Owner, host_id: String) -> Result<Self> {
@@ -91,6 +95,10 @@ impl State {
             proposal: None,
             pending: None,
             last_contact: None,
+            media: false,
+            shortcuts: false,
+            audio: false,
+            last_result: None,
         })
     }
     fn verifier(&self) -> Result<Option<Vec<u8>>> {
@@ -181,6 +189,10 @@ impl State {
         self.shared = None;
         self.proposal = None;
         self.last_contact = None;
+        self.media = false;
+        self.shortcuts = false;
+        self.audio = false;
+        self.last_result = None;
         Ok(())
     }
     pub fn revision(&self) -> Option<String> {

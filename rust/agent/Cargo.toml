@@ -27,6 +27,7 @@ x509-parser = "0.18"
 time = "0.3"
 rand = "0.9"
 tungstenite = "0.28"
+enigo = {version = "=0.6.1", default-features = false}
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = {version = "0.1", features = ["tokio"]}
 http-body-util = "0.1"

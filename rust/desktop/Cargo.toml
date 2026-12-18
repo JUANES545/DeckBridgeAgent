@@ -17,3 +17,4 @@ tokio = { version = "1", features = ["full"] }
 tempfile.workspace = true
 tray-icon = "0.21"
 png = "0.18"
+ureq = {version = "3", default-features = false, features = ["rustls"]}

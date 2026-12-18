@@ -31,6 +31,7 @@ slint::slint! {
         in-out property <bool> settings;
         in-out property <string> address: "127.0.0.1";
         in property <bool> online;
+        in property <bool> legacy;
         in property <bool> paired;
         in property <bool> pending;
         in property <string> status;
@@ -38,6 +39,12 @@ slint::slint! {
         in property <string> incoming;
         in property <image> qr;
         in property <bool> inviting;
+        in property <bool> media;
+        in property <bool> shortcuts;
+        in property <bool> audio;
+        in property <bool> checking;
+        in property <string> versions;
+        in property <string> recent;
         callback service(string);
         callback command(string, int);
         VerticalLayout {
@@ -56,22 +63,34 @@ slint::slint! {
             }
             if root.settings && !root.about : VerticalLayout {
                 spacing:8px;
-                Text { text:"Studio HTTPS · Vista previa aislada · Solo eco y perfiles"; font-size:18px; }
+                Text { text:root.legacy ? "Clásico · Solo loopback · Sin cifrado" : "Studio HTTPS · Permisos locales por sesión"; font-size:18px; }
                 HorizontalLayout {
                     LineEdit { text <=> root.address; enabled: !root.online; accessible-label:"IPv4 local"; }
-                    Button { text:root.online ? "Detener Studio" : "Activar HTTPS"; clicked => {root.service("toggle");} }
+                    Button { text:root.online ? "Detener" : "Activar HTTPS"; clicked => {root.service("toggle");} }
+                    if !root.online: Button {text:"Clásico local"; clicked => {root.service("legacy");}}
+                    if !root.online: Button {text:"Estado…"; clicked => {root.service("folder");}}
                     Button { text:root.inviting ? "Cancelar QR" : "Vincular"; enabled: root.online && !root.paired; clicked => {root.service("pair");} }
                     Button { text:"Olvidar"; enabled:root.paired; clicked => {root.service("forget");} }
                 }
                 Text {text:root.status; wrap:word-wrap;}
                 Text {text:root.fingerprint; wrap:char-wrap;}
+                if root.paired: HorizontalLayout {
+                    Button {text:root.media ? "Revocar multimedia" : "Permitir multimedia"; clicked => {root.service("media");}}
+                    Button {text:root.shortcuts ? "Revocar atajos" : "Permitir atajos"; clicked => {root.service("shortcuts");}}
+                    Button {text:root.audio ? "Revocar audio" : "Permitir audio"; clicked => {root.service("audio");}}
+                }
+                Text {text:root.recent; wrap:word-wrap;}
                 if root.inviting: Image {source:root.qr; image-fit:contain; image-rendering:pixelated; accessible-label:"QR de un solo uso"; }
                 if !root.inviting: Text {text:root.incoming; wrap:word-wrap; vertical-alignment:center;}
                 HorizontalLayout {
-                    Button {text:"Compartir perfil"; enabled:root.paired; clicked => {root.service("share");} }
-                    Button {text:"Retirar"; enabled:root.paired; clicked => {root.service("withdraw");} }
+                    Button {text:"Compartir perfil"; enabled:root.paired && !root.legacy; clicked => {root.service("share");} }
+                    Button {text:"Retirar"; enabled:root.paired && !root.legacy; clicked => {root.service("withdraw");} }
                     Button {text:"Aceptar"; enabled:root.pending; clicked => {root.service("accept");} }
                     Button {text:"Rechazar"; enabled:root.pending; clicked => {root.service("reject");} }
+                }
+                HorizontalLayout {
+                    Button {text:"Consultar versiones"; enabled:!root.checking; clicked => {root.service("updates");}}
+                    Text {text:root.versions; vertical-alignment:center; wrap:word-wrap;}
                 }
             }
             if !root.about && !root.settings : HorizontalLayout {

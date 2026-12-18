@@ -71,21 +71,63 @@ impl Drop for Running {
 }
 enum Event {
     Started(Running),
+    Local(deck_agent::legacy::Shared),
+    Versions(String),
     Stopped,
     Failed,
+}
+fn versions() -> String {
+    let fetch = |repo: &str| -> Result<String> {
+        let config = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(6)))
+            .https_only(true)
+            .max_redirects(0)
+            .build();
+        let client = ureq::Agent::new_with_config(config);
+        let mut response = client
+            .get(format!(
+                "https://api.github.com/repos/JUANES545/{repo}/releases/latest"
+            ))
+            .header("User-Agent", "DeckBridge-Rust-Preview")
+            .call()?;
+        let raw = response
+            .body_mut()
+            .with_config()
+            .limit(256 * 1024)
+            .read_to_vec()?;
+        let release: serde_json::Value = serde_json::from_slice(&raw)?;
+        let tag = release["tag_name"].as_str().context("missing tag")?;
+        ensure!(
+            tag.starts_with('v')
+                && tag.len() <= 32
+                && tag[1..].split('.').count() == 3
+                && tag[1..].split('.').all(|p| p.parse::<u32>().is_ok()),
+            "invalid version"
+        );
+        Ok(tag.to_owned())
+    };
+    let get = |name| fetch(name).unwrap_or_else(|_| "no disponible".into());
+    format!(
+        "Publicadas · Agent {} · Android {}",
+        get("DeckBridgeAgent"),
+        get("DeckBridge")
+    )
 }
 pub struct Runtime {
     timer: Option<slint::Timer>,
     pub tray: Rc<RefCell<Option<TrayIcon>>>,
     running: Rc<RefCell<Option<Running>>>,
+    local_stop: LocalStop,
     worker: Worker,
     _folder: tempfile::TempDir,
 }
 type Worker = Rc<RefCell<Option<std::thread::JoinHandle<()>>>>;
+type LocalStop = Rc<RefCell<Option<tokio::sync::oneshot::Sender<()>>>>;
 impl Drop for Runtime {
     fn drop(&mut self) {
         self.timer.take();
         self.running.borrow_mut().take();
+        self.local_stop.borrow_mut().take();
         if let Some(handle) = self.worker.borrow_mut().take() {
             let _ = handle.join();
         }
@@ -113,7 +155,13 @@ fn start_tray() -> Result<TrayIcon> {
 }
 pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
     let folder = tempfile::tempdir()?;
-    let path = folder.path().to_owned();
+    let mut path = folder.path().to_owned();
+    let legacy = Rc::new(RefCell::new(None::<deck_agent::legacy::Shared>));
+    let local = legacy.clone();
+    let local_stop = LocalStop::default();
+    let stop = local_stop.clone();
+    let approval_code = Rc::new(RefCell::new(String::new()));
+    let displayed = approval_code.clone();
     let running = Rc::new(RefCell::new(None::<Running>));
     let owner = running.clone();
     let worker = Rc::new(RefCell::new(None));
@@ -127,9 +175,76 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
     ui.set_status(
         "Sin conexión. Elige una IPv4 privada de este equipo. El estado es temporal.".into(),
     );
+    let path = RefCell::new(std::mem::take(&mut path));
     ui.on_service(move |cmd|{
         let Some(ui)=weak.upgrade()else{return};
         let result=(||->Result<()>{
+            if cmd=="updates"{
+                if !ui.get_checking(){
+                    ui.set_checking(true);
+                    ui.set_versions("Consultando GitHub…".into());
+                    let tx=tx.clone();
+                    std::thread::spawn(move||{let _=tx.send(Event::Versions(versions()));});
+                }
+                return Ok(());
+            }
+            if cmd=="folder"{
+                ensure!(!ui.get_online()&&!busy.get(),"Detén el servidor antes de cambiar el estado");
+                if let Some(folder)=rfd::FileDialog::new().set_title("Carpeta privada vacía o de vista previa").pick_folder(){
+                    let owner=deck_agent::state::Owner::acquire(&folder)?;
+                    drop(owner);
+                    *path.borrow_mut()=folder;
+                    ui.set_status("Estado persistente de vista previa · Sin conexión".into());
+                }
+                return Ok(());
+            }
+            if cmd=="legacy"{
+                ensure!(!busy.get()&&!ui.get_online(),"Detén el servidor actual");
+                if !ask("¿Activar HTTP 8765 y UDP 8766 solo en 127.0.0.1? El modo clásico no cifra la conexión."){return Ok(());}
+                let (signal,exit)=tokio::sync::oneshot::channel();
+                *stop.borrow_mut()=Some(signal);
+                busy.set(true);
+                let tx=tx.clone();
+                let path=path.borrow().clone();
+                *task.borrow_mut()=Some(std::thread::spawn(move||{
+                    let result=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
+                        .map_err(anyhow::Error::from).and_then(|rt|rt.block_on(deck_agent::legacy::run_local(&path,|db|{let _=tx.send(Event::Local(db));},exit)));
+                    let _=tx.send(if result.is_ok(){Event::Stopped}else{Event::Failed});
+                }));
+                return Ok(());
+            }
+            let code=approval_code.borrow().clone();
+            let approval=match cmd.as_str(){
+                "shortcuts" if !ui.get_shortcuts()=>Some("¿Permitir atajos del catálogo, Intro y Escape? Actuarán en la aplicación enfocada."),
+                "media" if !ui.get_media()=>Some("¿Permitir al teléfono controlar la reproducción y el volumen del equipo?"),
+                "audio" if !ui.get_audio()=>Some("¿Permitir consultar y cambiar el audio, las sesiones o la salida de este equipo?"),
+                "forget"=>Some("¿Revocar el vínculo y retirar el perfil?"),
+                "share"=>Some("¿Compartir el perfil actual con el teléfono vinculado? Incluye texto e imágenes."),
+                "accept" if ui.get_legacy()=>Some("¿Coinciden el teléfono y el código? Aprueba solo si coinciden."),
+                "accept"=>Some("¿Aceptar la revisión mostrada y compartirla con el teléfono?"),
+                _=>None,
+            };
+            if approval.is_some_and(|prompt|!ask(prompt)){return Ok(());}
+            if let Some(db)=local.borrow().as_ref(){
+                if cmd=="toggle"{
+                    busy.set(true);
+                    stop.borrow_mut().take();
+                    return Ok(());
+                }
+                let mut db=db.try_lock().map_err(|_|anyhow::anyhow!("Ocupado"))?;
+                match cmd.as_str(){
+                    "pair" if ui.get_inviting()=>{db.cancel_qr();ui.set_inviting(false);ui.set_qr(Image::default());}
+                    "pair"=>{ui.set_qr(qr(&db.qr()?)?);ui.set_inviting(true);}
+                    "accept"|"reject"=>db.respond(&code,cmd=="accept")?,
+                    "forget"=>db.unpair()?,
+                    "shortcuts" if db.paired()=>db.shortcuts=!ui.get_shortcuts(),
+                    "media" if db.paired()=>db.media=!ui.get_media(),
+                    "audio" if db.paired()=>db.audio=!ui.get_audio(),
+                    _=>anyhow::bail!("Opción no disponible"),
+                }
+                return Ok(());
+            }
+            if cmd=="toggle"&&!ui.get_online()&&!ask("¿Activar HTTPS en la dirección indicada, puerto 8768? No se modificarán las reglas de red."){return Ok(());}
             let mut live=live.borrow_mut();
             if cmd=="toggle"{
                 ensure!(!busy.get(),"Espera a que termine la operación");
@@ -139,9 +254,8 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     return Ok(());
                 }
                 let ip=ui.get_address().parse::<std::net::Ipv4Addr>()?;
-                if !ask(&format!("¿Activar HTTPS en {ip}:8768? No se modificarán las reglas de red.")){return Ok(());}
                 busy.set(true);
-                let tx=tx.clone();let path=path.clone();
+                let tx=tx.clone();let path=path.borrow().clone();
                 *task.borrow_mut()=Some(std::thread::spawn(move||{
                     let outcome=(||->Result<()>{
                         let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
@@ -161,19 +275,25 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
             match cmd.as_str(){
                 "pair" if state.remaining()>0=>state.cancel(),
                 "pair"=>ui.set_qr(qr(&state.invite(host.addr)?)?),
-                "forget" if ask("¿Revocar el vínculo y retirar el perfil?")=>state.forget()?,
+                "forget"=>state.forget()?,
+                "media"|"shortcuts"|"audio"=>{
+                    ensure!(state.paired()?,"Vincula un teléfono primero");
+                    if cmd=="media"{state.media=!ui.get_media();ui.set_media(state.media);}
+                    else if cmd=="shortcuts"{state.shortcuts=!ui.get_shortcuts();ui.set_shortcuts(state.shortcuts);}
+                    else{state.audio=!ui.get_audio();ui.set_audio(state.audio);}
+                }
                 "withdraw"=>state.publish(None)?,
                 "share"=>{
                     let editor=current.borrow();
                     ensure!(!editor.pending(&ui),"Aplica tus cambios primero");
-                    if ask("¿Compartir el perfil actual con el teléfono vinculado? Incluye texto e imágenes."){state.publish(Some(editor.editor.profile()))?;}
+                    state.publish(Some(editor.editor.profile()))?;
                 }
                 "accept"|"reject"=>state.review(&host.client_revision,cmd=="accept")?,
                 _=>{}
             }
             Ok(())
         })();
-        ui.set_message(match result{Ok(())=>"Vista previa · Estado temporal".into(),Err(e)=>format!("No se pudo completar: {e}").into()});
+        ui.set_message(match result{Ok(())=>"Vista previa nativa".into(),Err(e)=>format!("No se pudo completar: {e}").into()});
     });
     let timer = slint::Timer::default();
     let weak = ui.as_weak();
@@ -205,14 +325,26 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 }
             }
             while let Ok(event) = rx.try_recv() {
+                if let Event::Versions(text)=event{
+                    ui.set_checking(false);
+                    ui.set_versions(text.into());
+                    continue;
+                }
                 pending.set(false);
                 match event {
+                    Event::Local(db)=>{
+                        ui.set_online(true);
+                        ui.set_legacy(true);
+                        *legacy.borrow_mut()=Some(db);
+                    }
                     Event::Started(host) => {
                         ui.set_online(true);
                         *running.borrow_mut() = Some(host);
                     }
                     other => {
                         running.borrow_mut().take();
+                        legacy.borrow_mut().take();
+                        ui.set_legacy(false);
                         ui.set_online(false);
                         ui.set_paired(false);
                         ui.set_pending(false);
@@ -222,14 +354,28 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                         ui.set_incoming("".into());
                         ui.set_status(
                             if matches!(other, Event::Failed) {
-                                "No se pudo iniciar HTTPS. Revisa la IP y el puerto."
+                                "No se pudo iniciar. Revisa la IP, los puertos y la carpeta elegida."
                             } else {
                                 "Studio detenido"
                             }
                             .into(),
                         );
+                        ui.set_recent("".into());
                     }
                 }
+            }
+            if let Some(db)=legacy.borrow().as_ref()&&let Ok(mut db)=db.try_lock(){
+                let request=db.pending();
+                ui.set_paired(db.paired());
+                ui.set_pending(request.is_some());
+                ui.set_media(db.media);
+                ui.set_shortcuts(db.shortcuts);
+                ui.set_audio(db.audio);
+                if !db.has_qr(){ui.set_inviting(false);ui.set_qr(Image::default());}
+                let (name,code)=request.unwrap_or_default();
+                ui.set_status(if db.paired(){"Vinculado · 127.0.0.1:8765"}else{"Sin vincular · 127.0.0.1:8765"}.into());
+                ui.set_incoming(if code.is_empty(){"Esperando solicitud local".into()}else{format!("Comprueba el código de {name}: {code}").into()});
+                *displayed.borrow_mut()=code;
             }
             if let Some(host) = running.borrow_mut().as_mut()
                 && let Ok(s) = host.store.try_lock()
@@ -240,6 +386,15 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     return;
                 };
                 ui.set_paired(paired);
+                ui.set_media(s.media);
+                ui.set_shortcuts(s.shortcuts);
+                ui.set_audio(s.audio);
+                let latest=match s.last_result {
+                    Some((code,when))=>format!("Última acción: {} · HTTP {code} · hace {} s",
+                        match code{200=>"confirmada",403=>"no autorizada",409=>"conflicto o resultado incierto",_=>"fallida"},when.elapsed().as_secs()),
+                    None=>"Sin acciones".to_owned(),
+                };
+                ui.set_recent(format!("Protocolo 1 · {} · {latest}",deck_agent::studio::VERSION).into());
                 ui.set_pending(s.pending.is_some());
                 if remaining == 0 && ui.get_inviting() {
                     ui.set_qr(Image::default());

@@ -153,6 +153,17 @@ fn request(
     if route != "pair" && (auth.next().is_some() || !state.authenticate(value)?) {
         return Ok(response(error(401, "unauthorized")));
     }
+    let mut policy = crate::platform::catalog(&state.owner.folder)?;
+    if state.media {
+        policy["media"] = true.into();
+    }
+    if state.shortcuts {
+        policy["shortcuts"] = true.into();
+    }
+    if state.audio {
+        policy["audio"] = true.into();
+        policy["mixer"] = true.into();
+    }
     if get {
         if route == "config" {
             return Ok(match &state.shared {
@@ -170,7 +181,7 @@ fn request(
                 None => StatusCode::NO_CONTENT.into_response(),
             });
         }
-        let mut snapshot = crate::platform::status(&crate::platform::catalog(&state.owner.folder)?);
+        let mut snapshot = crate::platform::status(&policy);
         snapshot["capabilities"]
             .as_array_mut()
             .unwrap()
@@ -190,18 +201,16 @@ fn request(
     Ok(response(match route {
         "pair" => state.pair(&data)?,
         "config" => state.propose(&data),
-        _ => state.perform(
-            "phone",
-            data["id"].as_str().unwrap_or_default(),
-            &data["action"],
-            |action| {
-                crate::platform::dispatch(
-                    &crate::platform::catalog(&state.owner.folder)
-                        .map_err(|_| (403, "not_allowed"))?,
-                    action,
-                )
-            },
-        )?,
+        _ => {
+            let result = state.perform(
+                "phone",
+                data["id"].as_str().unwrap_or_default(),
+                &data["action"],
+                |action| crate::platform::dispatch(&policy, action),
+            )?;
+            state.last_result = Some((result.0, std::time::Instant::now()));
+            result
+        }
     }))
 }
 pub fn echo(action: &Value) -> Result<(), (u16, &'static str)> {
