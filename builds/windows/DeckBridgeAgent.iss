@@ -17,6 +17,20 @@
 #define AppURL     "https://github.com/JUANES545/DeckBridgeAgent"
 
 [Setup]
+#ifdef StudioPreview
+AppId=DeckBridgeStudioPreview
+Uninstallable=no
+CreateUninstallRegKey=no
+CreateAppDir=yes
+DisableProgramGroupPage=yes
+DefaultDirName={localappdata}\DeckBridgeStudioPreview
+CloseApplications=no
+#else
+DefaultDirName={userappdata}\DeckBridge
+DefaultGroupName={#AppName}
+DisableProgramGroupPage=yes
+AppMutex=DeckBridgeAgentMutex
+#endif
 AppName={#AppName}
 AppVersion={#AppVersion}
 VersionInfoVersion={#AppVersion}.0
@@ -26,9 +40,6 @@ AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppURL}/releases
 ; Installs per-user (no UAC prompt needed)
-DefaultDirName={userappdata}\DeckBridge
-DefaultGroupName={#AppName}
-DisableProgramGroupPage=yes
 OutputDir=..\..\
 OutputBaseFilename=DeckBridgeAgent-v{#AppVersion}-Setup
 SetupIconFile=..\..\builds\windows\DeckBridge.ico
@@ -40,8 +51,6 @@ SolidCompression=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 WizardStyle=modern
-; Prevent running two instances
-AppMutex=DeckBridgeAgentMutex
 
 [Languages]
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
@@ -54,6 +63,7 @@ Source: "..\..\dist\DeckBridge\*"; DestDir: "{app}"; \
 ; Icon for shortcuts
 Source: "..\..\builds\windows\DeckBridge.ico"; DestDir: "{app}"; Flags: ignoreversion
 
+#ifndef StudioPreview
 [Icons]
 ; Start Menu
 Name: "{group}\{#AppName}"; Filename: "{app}\{#AppExe}"; \
@@ -88,3 +98,4 @@ Filename: "taskkill"; Parameters: "/f /im {#AppExe}"; \
   Flags: runhidden; RunOnceId: "StopAgent"
 
 ; Note: running instance is stopped by [UninstallRun] on upgrade/uninstall.
+#endif

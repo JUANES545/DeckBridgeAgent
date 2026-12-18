@@ -13,6 +13,36 @@ if sys.platform != "win32":
 import server
 
 
+def test_desktop_preview_runs_real_http_under_tray_without_lan(monkeypatch):
+    import windows_tray
+    monkeypatch.setattr(sys, "argv", ["DeckBridge.exe", "--desktop-test"])
+    never = Mock(side_effect=AssertionError("unexpected system operation"))
+    monkeypatch.setattr(server, "_maybe_prompt_windows_firewall_inbound", never)
+    monkeypatch.setattr(server, "start_discovery_responder", never)
+    monkeypatch.setattr(server, "execute_lan_action", never)
+    tray = Mock()
+    def inspect():
+        conn = HTTPConnection("127.0.0.1", 18767, timeout=5)
+        try:
+            conn.request("GET", "/api/status")
+            status = json.load(conn.getresponse())
+            assert status["port"] == 18767 and status["lan_ip"] == "127.0.0.1"
+            assert status["udp_ok"] is False
+            conn.request("GET", "/ui")
+            assert b"DeckBridge" in conn.getresponse().read()
+            conn.request("POST", "/action", "{}")
+            assert conn.getresponse().status == 403
+        finally:
+            conn.close()
+    tray.run.side_effect = inspect
+    factory = Mock(return_value=tray)
+    monkeypatch.setattr(windows_tray, "WindowsTray", factory)
+    server.main()
+    factory.assert_called_once_with(18767)
+    tray.run.assert_called_once()
+    never.assert_not_called()
+
+
 def test_skip_firewall_does_not_even_query_rules(monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setenv("DECKBRIDGE_SKIP_FIREWALL", "1")

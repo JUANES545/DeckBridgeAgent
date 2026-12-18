@@ -63,7 +63,9 @@ class WindowsTray:
     Call `run()` on the main thread — pystray.Icon.run() blocks like rumps.App.run().
     """
 
-    def __init__(self) -> None:
+    def __init__(self, port: int = 8765) -> None:
+        self._port = port
+        self._url = f"http://127.0.0.1:{port}/ui"
         self._trigger_pairing: Callable[[], None] | None = None
         self._trigger_forget: Callable[[], None] | None = None
 
@@ -106,7 +108,7 @@ class WindowsTray:
             "error": "Error",
         }
         self._status_text = state_labels.get(state, state)
-        self._ip_text = f"{lan_ip}  :8765" if lan_ip else ""
+        self._ip_text = f"{lan_ip}  :{self._port}" if lan_ip else ""
         # Rebuild menu so pystray picks up the updated text
         self._icon.menu = self._build_menu()
         _LOG.debug("tray update_status state=%s device=%s ip=%s", state, device_name, lan_ip)
@@ -175,7 +177,7 @@ class WindowsTray:
             import webview
             win = webview.create_window(
                 "DeckBridge",
-                url="http://localhost:8765/ui",
+                url=self._url,
                 width=700,
                 height=400,
                 resizable=False,
@@ -190,7 +192,7 @@ class WindowsTray:
     def _open_edge_app_window(self) -> None:
         """Open DeckBridge UI in Edge --app mode (frameless, app-like window)."""
         import subprocess
-        url = "http://localhost:8765/ui"
+        url = self._url
         edge_paths = [
             r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",

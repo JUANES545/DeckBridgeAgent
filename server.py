@@ -949,22 +949,33 @@ def _maybe_prompt_windows_firewall_inbound(exe_path: Path, http_port: int) -> No
             )
 
 
-def _run_loopback_test() -> None:
-    if sys.platform != "win32" or sys.stdin is None or os.environ.get("DECKBRIDGE_NO_CONSOLE_MENU", "").strip() == "1":
+def _run_loopback_test(*, desktop: bool = False) -> None:
+    if sys.platform != "win32" or (not desktop and (sys.stdin is None or os.environ.get("DECKBRIDGE_NO_CONSOLE_MENU", "").strip() == "1")):
         raise SystemExit("--loopback-test requires the Windows console menu")
+    port = 18767 if desktop else 18765
     with tempfile.TemporaryDirectory(prefix="deckbridge-test-") as folder, \
-            DeckBridgeHTTPServer(("127.0.0.1", 18765), Handler) as httpd:
+            DeckBridgeHTTPServer(("127.0.0.1", port), Handler) as httpd:
         state_dir = Path(folder)
         httpd.pairing_only = True
         httpd.pairing_manager = PairingManager(state_dir)
         ux = AgentUx()
         httpd.agent_ux = ux
-        ux.on_server_ready(state_dir, 18765, "127.0.0.1")
+        if desktop:
+            from windows_tray import WindowsTray
+            tray = WindowsTray(port)
+            tray.set_ux_callbacks(lambda: ux.menu_host_qr_pairing(httpd.pairing_manager),
+                                  lambda: ux.menu_unpair(httpd.pairing_manager))
+            ux.set_windows_tray(tray)
+            tray.set_agent_version(ui_version())
+        ux.on_server_ready(state_dir, port, "127.0.0.1")
         print("Pairing test only. Desktop actions and LAN discovery are disabled.", flush=True)
         worker = threading.Thread(target=httpd.serve_forever, daemon=True)
         worker.start()
         try:
-            ux.stdin_loop(httpd.pairing_manager, httpd)
+            if desktop:
+                tray.run()
+            else:
+                ux.stdin_loop(httpd.pairing_manager, httpd)
         finally:
             httpd.shutdown()
             worker.join()
@@ -972,6 +983,11 @@ def _run_loopback_test() -> None:
 
 def main() -> None:
     global _single_instance_mutex
+    if "--desktop-test" in sys.argv[1:]:
+        if sys.argv[1:] != ["--desktop-test"]:
+            raise SystemExit("Usage: DeckBridge.exe --desktop-test")
+        _run_loopback_test(desktop=True)
+        return
     if sys.argv[1:2] == ["--studio-check"]:
         from studio_window import check_bundle
         check_bundle(*sys.argv[2:])
@@ -1101,7 +1117,7 @@ def main() -> None:
 
     if sys.platform == "win32":
         from windows_tray import WindowsTray
-        tray = WindowsTray()
+        tray = WindowsTray(port)
         tray.set_ux_callbacks(
             lambda: ux.menu_host_qr_pairing(pairing),
             lambda: ux.menu_unpair(pairing),

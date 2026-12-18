@@ -228,8 +228,10 @@ jobs:
 
       - name: Build installer
         shell: cmd
+        env:
+          PREVIEW: ${{ github.ref == 'refs/heads/feature/deckbridge-studio' && '/DStudioPreview' || '' }}
         run: |
-          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" builds\windows\DeckBridgeAgent.iss
+          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" %PREVIEW% builds\windows\DeckBridgeAgent.iss
 
       - name: Verify installer metadata
         run: |
@@ -237,6 +239,23 @@ jobs:
           if ($file.Length -eq 0 -or $file.VersionInfo.ProductVersion.TrimEnd() -ne '${{ steps.ver.outputs.VERSION }}') {
             throw "Missing installer data or incorrect product version: $($file.VersionInfo.ProductVersion)"
           }
+
+      - name: Hash isolated Windows preview
+        if: github.ref == 'refs/heads/feature/deckbridge-studio'
+        run: |
+          $file = Get-Item "DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe"
+          (Get-FileHash $file.FullName -Algorithm SHA256).Hash | Tee-Object -FilePath preview.sha256
+
+      - name: Upload isolated Windows preview
+        if: github.ref == 'refs/heads/feature/deckbridge-studio'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Studio-Windows-Setup
+          retention-days: 7
+          path: |
+            DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe
+            preview.sha256
+          if-no-files-found: error
 
       - name: Stage tagged installer
         if: github.ref_type == 'tag'
