@@ -37,6 +37,8 @@ def test_companion_is_lazy_and_reopens_after_native_close(monkeypatch):
 def test_desktop_preview_runs_real_http_under_tray_without_lan(monkeypatch):
     import windows_tray
     monkeypatch.setattr(sys, "argv", ["DeckBridge.exe", "--desktop-test"])
+    monkeypatch.setattr(sys, "stderr", None)
+    monkeypatch.setattr(sys, "stdout", None)
     never = Mock(side_effect=AssertionError("unexpected system operation"))
     monkeypatch.setattr(server, "_maybe_prompt_windows_firewall_inbound", never)
     monkeypatch.setattr(server, "start_discovery_responder", never)

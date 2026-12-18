@@ -31,7 +31,11 @@ def install_probe():
         original_get = handler.do_GET
 
         def count(request):
-            original_get(request)
+            try:
+                original_get(request)
+            except Exception:
+                metrics.append({"error": traceback.format_exc()})
+                raise
             if request.path == "/ui":
                 loaded.set()
             if request.path == "/api/status":

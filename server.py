@@ -296,7 +296,10 @@ class Handler(BaseHTTPRequestHandler):
                 line = str(format)
             if "GET /health" in line:
                 return
-        super().log_message(format, *args)
+        if sys.stderr is None:
+            _http_log.debug("HTTP request handled without console")
+        else:
+            super().log_message(format, *args)
 
     def send_json(self, code: int, body: dict[str, Any], *, close: bool = False) -> None:
         raw = json.dumps(body).encode("utf-8")
