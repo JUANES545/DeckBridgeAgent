@@ -393,7 +393,7 @@
             const resp = await fetch('/api/status', {signal: request.signal});
             if (!resp.ok) throw new Error('status');
             const s = await resp.json();
-            if (s) {
+            if (s && !this.stopped && !document.hidden && !request.signal.aborted) {
               this.state            = s.state            ?? this.state;
               this.device_name      = s.device_name      ?? null;
               this.lan_ip           = s.lan_ip            || '\u2014';
@@ -412,7 +412,7 @@
               this.render();
             }
           } catch (e) {
-            if (!document.hidden) {
+            if (!this.stopped && !document.hidden) {
               this.state = 'error';
               this.render();
             }

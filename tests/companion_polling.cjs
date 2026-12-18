@@ -40,6 +40,7 @@ vm.runInContext(html.match(/<script>([\s\S]*?)<\/script>/)[1], context);
   handlers.pagehide();
   await new Promise(setImmediate);
   assert.equal(requests[1].aborted, true);
+  assert.equal(vm.runInContext('companion.state', context), 'idle');
   assert.equal(timers.size, 0);
   assert.equal(handlers.visibilitychange, undefined);
 })();
