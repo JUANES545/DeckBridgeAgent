@@ -2,6 +2,9 @@
 import os
 import sys
 
+if os.environ.get("DECKBRIDGE_CI_PREVIEW") == "1" and "--multiprocessing-fork" in sys.argv:
+    sys.stderr = open(os.path.join(os.environ["RUNNER_TEMP"], "companion-stderr.txt"), "a", encoding="utf-8", buffering=1)
+
 
 def install_probe():
     import ctypes
@@ -19,6 +22,7 @@ def install_probe():
     parent = psutil.Process()
     tracked = set()
     polls = threading.Event()
+    loaded = threading.Event()
     original = windows_tray.WindowsTray.run
 
     def observe(tray):
@@ -28,6 +32,8 @@ def install_probe():
 
         def count(request):
             original_get(request)
+            if request.path == "/ui":
+                loaded.set()
             if request.path == "/api/status":
                 polls.set()
 
@@ -84,10 +90,12 @@ def install_probe():
                 measure("idle")
                 for attempt in (1, 2):
                     polls.clear()
+                    loaded.clear()
                     start = time.monotonic()
                     tray.open_window_clicked(tray._icon, None)
                     if not polls.wait(25):
-                        raise RuntimeError("Companion did not fetch /api/status")
+                        raise RuntimeError(f"No status poll: UI fetched={loaded.is_set()}, child={tray._window.exitcode}, "
+                                           f"processes={[p.name() for p in tree()]}")
                     latency = round((time.monotonic() - start) * 1000)
                     measure(f"open{attempt}")
                     metrics[-1]["first_status_ms"] = latency

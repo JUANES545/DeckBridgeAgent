@@ -257,11 +257,15 @@ jobs:
           DECKBRIDGE_CI_PREVIEW: '1'
         run: |
           $folder = Join-Path $env:RUNNER_TEMP 'StudioPreview'
+          Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -ErrorAction SilentlyContinue | Select-Object Name
           $setup = Get-Item 'DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe'
           $install = Start-Process $setup.FullName -ArgumentList "/CURRENTUSER /VERYSILENT /NORESTART /SUPPRESSMSGBOXES /DIR=`"$folder`"" -PassThru -Wait
           if ($install.ExitCode -ne 0) { throw "Setup exit $($install.ExitCode)" }
           $process = Start-Process "$folder\DeckBridge.exe" -ArgumentList '--desktop-test' -PassThru
           if (!$process.WaitForExit(150000)) { throw 'Preview did not close' }
+          if (Test-Path "$env:RUNNER_TEMP\companion-stderr.txt") {
+            Get-Content "$env:RUNNER_TEMP\companion-stderr.txt" -Tail 40
+          }
           $report = Get-Content "$env:RUNNER_TEMP\desktop-measurements.json" -Raw
           Write-Host $report
           $samples = $report | ConvertFrom-Json
