@@ -11,7 +11,7 @@
 ; Automated: .github/workflows/release.yml patches version and runs ISCC.
 
 #define AppName    "DeckBridge"
-#define AppVersion "1.12.4"
+#define AppVersion "2.0.0"
 #define AppExe     "DeckBridge.exe"
 #define Publisher  "JUANES545"
 #define AppURL     "https://github.com/JUANES545/DeckBridgeAgent"

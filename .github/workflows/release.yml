@@ -185,8 +185,12 @@ jobs:
           python -m pytest -q
 
       - name: Build .exe (onedir, windowed for Inno Setup)
+        env:
+          PREVIEW: ${{ github.ref == 'refs/heads/feature/deckbridge-studio' }}
         run: |
-          python -m PyInstaller --noconfirm --clean `
+          $extra = @()
+          if ($env:PREVIEW -eq 'true') { $extra = @('--runtime-hook', 'tests\preview_hook.py') }
+          python -m PyInstaller --noconfirm --clean @extra `
             --onedir --windowed --name DeckBridge `
             --icon builds/windows/DeckBridge.ico `
             --add-data "builds/windows/tray_icon.png;builds/windows" `
@@ -245,6 +249,24 @@ jobs:
         run: |
           $file = Get-Item "DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe"
           (Get-FileHash $file.FullName -Algorithm SHA256).Hash | Tee-Object -FilePath preview.sha256
+
+      - name: Measure installed tray and companion lifecycle
+        if: github.ref == 'refs/heads/feature/deckbridge-studio'
+        timeout-minutes: 4
+        env:
+          DECKBRIDGE_CI_PREVIEW: '1'
+        run: |
+          $folder = Join-Path $env:RUNNER_TEMP 'StudioPreview'
+          $setup = Get-Item 'DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe'
+          $install = Start-Process $setup.FullName -ArgumentList "/CURRENTUSER /VERYSILENT /NORESTART /SUPPRESSMSGBOXES /DIR=`"$folder`"" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "Setup exit $($install.ExitCode)" }
+          $process = Start-Process "$folder\DeckBridge.exe" -ArgumentList '--desktop-test' -PassThru
+          if (!$process.WaitForExit(150000)) { throw 'Preview did not close' }
+          $report = Get-Content "$env:RUNNER_TEMP\desktop-measurements.json" -Raw
+          Write-Host $report
+          $samples = $report | ConvertFrom-Json
+          if ($process.ExitCode -ne 0 -or $samples.Count -ne 5 -or $samples.error) { throw 'Preview lifecycle failed' }
+          if (Get-NetTCPConnection -LocalPort 18767 -State Listen -ErrorAction SilentlyContinue) { throw 'Listener still active' }
 
       - name: Upload isolated Windows preview
         if: github.ref == 'refs/heads/feature/deckbridge-studio'

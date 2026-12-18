@@ -40,7 +40,7 @@ def restrict_test_folder(folder: Path) -> None:
 
 
 class StudioServer(ThreadingHTTPServer):
-    def __init__(self, address, folder: Path, *, peer=None):
+    def __init__(self, address, folder: Path, *, peer=None, test_sync=False):
         ip = ipaddress.IPv4Address(address[0])
         if not (ip.is_loopback or ip in TAILNET or any(ip in ipaddress.ip_network(block)
                 for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
@@ -48,6 +48,7 @@ class StudioServer(ThreadingHTTPServer):
         if peer is not None and (ip not in TAILNET or ipaddress.IPv4Address(peer) not in TAILNET or peer == address[0]):
             raise ValueError("Integration requires distinct Tailscale addresses")
         self.peer = peer
+        self.profile_sync = not peer or test_sync
         self.folder = folder
         self.context, host_id = identity(folder, address[0])
         self.state = StudioState(folder, host_id)
@@ -149,7 +150,7 @@ class StudioHandler(BaseHTTPRequestHandler):
         if self.path == BASE + "/config":
             return self.reply(200 if data else 204, data)
         snapshot = desktop.status(self.server.catalog, integration=self.server.peer is not None)
-        if not self.server.peer:
+        if self.server.profile_sync:
             snapshot["capabilities"].append("profile_sync")
         with state.lock:
             snapshot.update(config_revision=state.revision,
@@ -182,7 +183,7 @@ class StudioHandler(BaseHTTPRequestHandler):
                 (self.server.folder / "invite.uri").unlink(missing_ok=True)
             return self.reply(200, {"ok": True, "token": token, "host_id": state.host_id})
         if config:
-            if self.server.peer:
+            if not self.server.profile_sync:
                 return self.reply(403, {"ok": False, "error": "not_allowed"})
             try:
                 if data.keys() != {"profile", "base_revision"}:
@@ -264,8 +265,8 @@ def check_tailnet(address: str, peer: str) -> None:
         raise ValueError("The requested Android peer is not online in this tailnet")
 
 
-def serve(address, folder, peer, window, owner=None):
-    with StudioServer((address, 8768), folder, peer=peer) as host:
+def serve(address, folder, peer, window, owner=None, *, test_sync=False):
+    with StudioServer((address, 8768), folder, peer=peer, test_sync=test_sync) as host:
         worker = threading.Thread(target=host.serve_forever, daemon=True)
         worker.start()
         try:
@@ -283,13 +284,16 @@ def main(argv=None, *, window=False):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", required=True, help="Explicit local IPv4 address")
     parser.add_argument("--test-peer", help="Temporary echo-only host restricted to this Tailscale IPv4")
+    parser.add_argument("--test-sync", action="store_true", help="Allow profile proposals during an isolated peer test")
     parser.add_argument("--window", action="store_true", help="Use the local QR and sharing window")
     args = parser.parse_args(argv)
+    if args.test_sync and not args.test_peer:
+        parser.error("--test-sync requires --test-peer")
     if args.test_peer is not None:
         check_tailnet(args.host, args.test_peer)
         with tempfile.TemporaryDirectory(prefix="deckbridge-studio-") as tmp:
             restrict_test_folder(Path(tmp))
-            serve(args.host, Path(tmp), args.test_peer, window or args.window)
+            serve(args.host, Path(tmp), args.test_peer, window or args.window, test_sync=args.test_sync)
     else:
         serve(args.host, state_dir(), None, window or args.window)
 

@@ -5,16 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>DeckBridge</title>
   <link rel="icon" type="image/png" href="/agent.png" />
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.x.x/dist/cdn.min.js"></script>
   <style>
+    [hidden] { display: none !important; }
+    button:focus-visible { outline: 2px solid #93c5fd; outline-offset: 2px; }
     :root {
       --bg-window:   #0d1117;
       --bg-card:     #161b27;
         --border:      rgba(255,255,255,0.06);
       --accent:      #3b82f6;
       --text:        #f1f5f9;
-      --text-muted:  #64748b;
+      --text-muted:  #a1aec2;
       --radius-card: 12px;
       --radius-btn:  8px;
     }
@@ -24,7 +24,7 @@
     html, body {
       width: 100%;
       height: 100%;
-      overflow: hidden;
+      overflow: auto;
       user-select: none;
       background: var(--bg-window);
       color: var(--text);
@@ -61,7 +61,7 @@
       flex-direction: column;
       gap: 10px;
       border-right: 1px solid var(--border);
-      overflow: hidden;
+      overflow-y: auto;
     }
 
     #col-right {
@@ -229,7 +229,7 @@
     .dot-pulse { animation: pulse-dot 1.4s ease-in-out infinite; }
   </style>
 </head>
-<body x-data="deckbridge()">
+<body>
   <!-- Invisible drag strip for frameless pywebview window on Windows -->
   <div id="drag-handle"></div>
 
@@ -243,56 +243,48 @@
       <div class="card" style="padding:14px 16px; display:flex; flex-direction:column; gap:8px;">
         <!-- Row 1: dot + name + badge -->
         <div style="display:flex; align-items:center; gap:10px;">
-          <div
-            class="status-dot"
-            :class="state === 'waiting_for_pairing' ? 'dot-pulse' : ''"
-            :style="dotStyle()"
-          ></div>
+          <div class="status-dot" id="dot"></div>
           <span
             style="font-size:13px; font-weight:500; color:#f1f5f9; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"
-            x-text="device_name || 'Sin dispositivo'"
+            id="device"
           ></span>
           <span
             class="status-badge"
-            :class="statusBadgeClass()"
-            x-text="statusText()"
+            id="badge" role="status"
           ></span>
         </div>
         <!-- Row 2: IP + port -->
         <div style="display:flex; align-items:center; padding-left:22px;">
           <span style="font-size:11px; color:var(--text-muted);">
-            <span x-text="lan_ip"></span>
+            <span id="ip"></span>
             <span style="margin:0 4px; opacity:0.4;">&middot;</span>
-            :<span x-text="port"></span>
+            :<span id="port"></span>
           </span>
         </div>
         <!-- Row 3: last action (conditional) -->
         <div
-          x-show="last_action_ago !== null"
+          id="activity" hidden
           style="padding-left:22px;"
-          x-transition:enter="transition ease-out duration-200"
-          x-transition:enter-start="opacity-0"
-          x-transition:enter-end="opacity-100"
         >
           <span style="font-size:11px; color:var(--text-muted);">
-            Ultima acci&oacute;n: <span x-text="last_action_ago" style="color:#94a3b8;"></span>
+            Última acción: <span id="elapsed" style="color:#94a3b8;"></span>
           </span>
         </div>
       </div>
 
       <!-- Action buttons row: Parear + Copiar QR -->
       <div style="display:flex; gap:8px;">
-        <button class="btn btn-outlined" style="flex:1;" @click="pair()">
+        <button class="btn btn-outlined" style="flex:1;" id="pair">
           Parear
         </button>
-        <button class="btn btn-outlined" style="flex:1;" @click="copyQr()">
-          Copiar QR
+        <button class="btn btn-outlined" style="flex:1;" id="copy">
+          Copiar enlace
         </button>
       </div>
 
       <!-- Forget button (conditional, full width) -->
-      <div x-show="state === 'connected' || state === 'paired'" x-transition>
-        <button class="btn btn-danger-ghost" @click="forget()">
+      <div id="linked" hidden>
+        <button class="btn btn-danger-ghost" id="forget">
           Olvidar dispositivo
         </button>
       </div>
@@ -301,43 +293,32 @@
       <div style="flex:1;"></div>
 
       <!-- Accessibility warning banner (compact) -->
-      <div
-        x-show="!accessibility_ok"
+      <button
+        id="access" hidden
         class="a11y-banner"
         style="font-size:10px; padding:5px 10px;"
-        @click="openAccessibilitySettings()"
-        x-transition
       >
         <span>&#x26A0;</span>
         <span>Accesibilidad no concedida &mdash; macros no activas</span>
-      </div>
+      </button>
 
       <!-- Update available banner -->
-      <div
-        x-show="update_available && update_version"
+      <button
+        id="update" hidden
         style="display:flex; align-items:center; justify-content:space-between; gap:6px; padding:7px 12px; border-radius:8px; background:rgba(59,130,246,0.10); border:1px solid rgba(59,130,246,0.25); font-size:11px; cursor:pointer; -webkit-app-region:no-drag;"
-        @click="update_url && window.open(update_url, '_blank')"
-        x-transition
       >
-        <span style="color:#93c5fd;">Nueva version: <strong x-text="'v' + update_version" style="color:#60a5fa;"></strong></span>
+        <span style="color:#93c5fd;">Nueva versión: <strong id="latest" style="color:#60a5fa;"></strong></span>
         <span style="color:#60a5fa; font-size:10px; opacity:0.8;">Actualizar &rarr;</span>
-      </div>
+      </button>
 
       <!-- Footer line -->
       <div style="border-top:1px solid var(--border); padding-top:7px; font-size:11px; color:var(--text-muted);">
         <img src="/agent.png" alt="DeckBridge Agent" width="20" height="20" style="display:inline-block; vertical-align:middle; margin-right:4px;" />
-        v<span x-text="version"></span>
+        v<span id="version"></span>
         <span style="margin:0 5px; opacity:0.35;">&middot;</span>
-        AX&nbsp;<span
-          :style="accessibility_ok ? 'color:#4ade80' : 'color:#f87171; cursor:pointer; text-decoration:underline;'"
-          x-text="accessibility_ok ? '&#10003;' : '&#10007;'"
-          @click="!accessibility_ok && openAccessibilitySettings()"
-        ></span>
+        AX&nbsp;<span id="ax"></span>
         <span style="margin:0 5px; opacity:0.35;">&middot;</span>
-        UDP&nbsp;<span
-          :style="udp_ok ? 'color:#4ade80' : 'color:#f87171'"
-          x-text="udp_ok ? '&#10003;' : '&#10007;'"
-        ></span>
+        UDP&nbsp;<span id="udp"></span>
       </div>
 
     </div><!-- /col-left -->
@@ -348,19 +329,10 @@
       <div class="section-label">Acciones recientes</div>
 
       <div class="card log-list" style="flex:1; min-height:0;">
-        <template x-if="last_actions.length === 0">
-          <div style="display:flex; align-items:center; justify-content:center; height:100%; min-height:72px;">
+          <div id="empty" style="display:flex; align-items:center; justify-content:center; height:100%; min-height:72px;">
             <span style="font-size:12px; color:var(--text-muted); font-style:italic;">Sin acciones a&uacute;n</span>
           </div>
-        </template>
-        <template x-for="(a, i) in last_actions.slice(0, 8)" :key="i">
-          <div class="log-row">
-            <span :class="a.ok ? 'log-ok' : 'log-fail'" x-text="a.ok ? '&#10003;' : '&#10007;'"></span>
-            <span x-text="a.time"></span>
-            <span x-text="a.type"></span>
-            <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;" x-text="a.detail"></span>
-          </div>
-        </template>
+        <div id="actions"></div>
       </div>
 
     </div><!-- /col-right -->
@@ -368,9 +340,10 @@
   </div><!-- /body-cols -->
 
   <!-- Toast notification -->
-  <div id="toast" x-ref="toast" style="opacity:0;">Copiado!</div>
+  <div id="toast" role="status" style="opacity:0;"></div>
 
   <script>
+    const byId = id => document.getElementById(id);
     function deckbridge() {
       return {
         state: 'idle',
@@ -391,6 +364,11 @@
         stopped: false,
 
         init() {
+          byId('pair').onclick = () => this.post('pair');
+          byId('forget').onclick = () => this.forget();
+          byId('copy').onclick = () => this.copyQr();
+          byId('access').onclick = () => this.openAccessibilitySettings();
+          byId('update').onclick = () => window.open('https://github.com/JUANES545/DeckBridgeAgent/releases/latest', '_blank', 'noopener');
           this.onVisibility = () => {
             clearTimeout(this.timer);
             if (document.hidden) this.request?.abort();
@@ -431,9 +409,13 @@
                 this.update_url       = s.update.download_url     ?? null;
               }
               this.loading          = false;
+              this.render();
             }
           } catch (e) {
-            if (!document.hidden) this.state = 'error';
+            if (!document.hidden) {
+              this.state = 'error';
+              this.render();
+            }
           } finally {
             clearTimeout(timeout);
             this.request = null;
@@ -452,15 +434,41 @@
           return colors[this.state] || colors.idle;
         },
 
-        statusBadgeClass() {
-          const cls = {
-            connected:           'bg-green-500/20 text-green-400',
-            paired:              'bg-yellow-500/20 text-yellow-400',
-            waiting_for_pairing: 'bg-blue-500/20 text-blue-400 animate-pulse',
-            idle:                'bg-slate-700 text-slate-400',
-            error:               'bg-red-500/20 text-red-400',
-          };
-          return cls[this.state] || cls.idle;
+        render() {
+          byId('dot').style.cssText = this.dotStyle();
+          byId('dot').classList.toggle('dot-pulse', this.state === 'waiting_for_pairing');
+          byId('badge').style.cssText = this.statusColor();
+          byId('badge').textContent = this.statusText();
+          byId('device').textContent = this.device_name || 'Sin dispositivo';
+          byId('ip').textContent = this.lan_ip;
+          byId('port').textContent = this.port;
+          byId('version').textContent = this.version;
+          byId('activity').hidden = !this.last_action_ago;
+          byId('elapsed').textContent = this.last_action_ago || '';
+          byId('linked').hidden = !['connected','paired'].includes(this.state);
+          byId('access').hidden = this.accessibility_ok;
+          byId('update').hidden = !(this.update_available && this.update_version);
+          byId('latest').textContent = 'v' + this.update_version;
+          for (const [id, ok] of [['ax', this.accessibility_ok], ['udp', this.udp_ok]]) {
+            byId(id).className = ok ? 'log-ok' : 'log-fail';
+            byId(id).textContent = ok ? '✓' : '✗';
+          }
+          const signature = JSON.stringify(this.last_actions);
+          if (signature === this.renderedActions) return;
+          this.renderedActions = signature;
+          byId('empty').hidden = this.last_actions.length > 0;
+          byId('actions').replaceChildren(...this.last_actions.slice(0, 8).map(action => {
+            const row = document.createElement('div');
+            row.className = 'log-row';
+            for (const text of [action.ok ? '✓' : '✗', action.time, action.type, action.detail]) {
+              const cell = document.createElement('span');
+              cell.textContent = text;
+              cell.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+              row.append(cell);
+            }
+            row.firstChild.className = action.ok ? 'log-ok' : 'log-fail';
+            return row;
+          }));
         },
 
         statusText() {
@@ -485,27 +493,25 @@
           return colors[this.state] || 'color:#64748b';
         },
 
-        async pair() {
-          try { await fetch('/api/pair', {method:'POST'}); } catch(e) {}
+        async post(action) {
+          try {
+            const response = await fetch('/api/' + action, {method:'POST'});
+            if (!response.ok || !(await response.json()).ok) throw new Error('request');
+          } catch (e) { this.showToast('No se pudo completar la solicitud.'); }
         },
 
         async copyQr() {
           try {
-            const resp = await fetch('/api/status');
-            const s = await resp.json();
-            const link = `deckbridge://pair?h=${s.lan_ip}&p=${s.port}&v=1`;
+            if (this.loading || this.state === 'error') throw new Error('offline');
+            const link = `deckbridge://pair?h=${this.lan_ip}&p=${this.port}&v=1`;
             await navigator.clipboard.writeText(link);
             this.showToast('\u00a1Copiado!');
-          } catch(e) {}
+          } catch(e) { this.showToast('No se pudo copiar el enlace.'); }
         },
 
         async forget() {
           if (!confirm('Olvidar el dispositivo pareado? Tendra que volver a parear desde el telefono.')) return;
-          try { await fetch('/api/forget', {method:'POST'}); } catch(e) {}
-        },
-
-        closeWindow() {
-          window.close();
+          await this.post('forget');
         },
 
         openAccessibilitySettings() {
@@ -514,13 +520,22 @@
         },
 
         showToast(msg) {
-          const el = this.$refs.toast;
+          const el = byId('toast');
           el.textContent = msg;
           el.style.opacity = '1';
           setTimeout(() => { el.style.opacity = '0'; }, 2000);
         },
       };
     }
+    const companion = deckbridge();
+    companion.init();
+    window.addEventListener('pagehide', () => companion.destroy());
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) {
+        companion.stopped = false;
+        companion.init();
+      }
+    });
   </script>
 </body>
 </html>

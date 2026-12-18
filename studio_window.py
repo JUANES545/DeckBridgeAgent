@@ -188,7 +188,7 @@ def show(host, owner=None):
         button.pack(side="left", padx=4)
     diagnostics = ttk.Label(pane, wraplength=420)
     diagnostics.pack(anchor="w", pady=8)
-    if not host.peer:
+    if host.profile_sync:
         tools = ttk.Frame(pane)
         tools.pack(fill="x")
         ttk.Button(tools, text="Editar perfil…", command=edit).pack(side="left", padx=4)
@@ -206,7 +206,7 @@ def show(host, owner=None):
         last = state.last_contact
         ago = f"Hace {int(time.monotonic() - last)} s" if last is not None else "Sin solicitudes autenticadas"
         diagnostics.configure(text=f"Protocolo 1 · {ago} · Revisión: {(state.revision or '—')[:12]}")
-        if not host.peer:
+        if host.profile_sync:
             review_button.configure(state="normal" if state.pending else "disabled")
             if not updates.empty():
                 versions = updates.get()

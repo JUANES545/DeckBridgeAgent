@@ -89,30 +89,30 @@ def test_extended_gestures_and_folders_preserve_local_references():
         buttons[2]["gestures"]["press"] = [{**step, **change}]
         with pytest.raises(ValueError):
             encode(profile)
-
-
-def test_editor_detects_external_changes_without_overwriting(tmp_path):
-        from studio_editor import replace_item, save
-        from studio_profiles import example, load
-        target = tmp_path / "work.deckbridge"
-        base = example("Work")
-        revision = save(target, None, base)
-        button = {**base["deck"]["pages"][0]["buttons"][0], "label": "Previous song"}
-        changed = replace_item(base, 0, 0, button)
-        assert base != changed
-        save(target, revision, changed)
-        with pytest.raises(ValueError):
-            save(target, revision, base)
-        assert load(target) == changed
-
-
-def test_versions_report_independent_failures(monkeypatch):
-        import update_checker
-        lookup = Mock(side_effect=[None, ("2.0.1", "unused")])
-        monkeypatch.setattr(update_checker, "_fetch_latest", lookup)
-        assert update_checker.coordinated_versions() == {"agent": None, "android": "2.0.1"}
-        assert lookup.call_args.args[0].endswith("/DeckBridge/releases/latest")
     buttons[2]["gestures"]["press"] = [step]
     buttons[0]["folderPageId"] = buttons[1]["id"]
     with pytest.raises(ValueError):
         encode(profile)
+
+
+def test_editor_detects_external_changes_without_overwriting(tmp_path):
+    from studio_editor import replace_item, save
+    from studio_profiles import example, load
+    target = tmp_path / "work.deckbridge"
+    base = example("Work")
+    revision = save(target, None, base)
+    button = {**base["deck"]["pages"][0]["buttons"][0], "label": "Previous song"}
+    changed = replace_item(base, 0, 0, button)
+    assert base != changed
+    save(target, revision, changed)
+    with pytest.raises(ValueError):
+        save(target, revision, base)
+    assert load(target) == changed
+
+
+def test_versions_report_independent_failures(monkeypatch):
+    import update_checker
+    lookup = Mock(side_effect=[None, ("2.0.1", "unused")])
+    monkeypatch.setattr(update_checker, "_fetch_latest", lookup)
+    assert update_checker.coordinated_versions() == {"agent": None, "android": "2.0.1"}
+    assert lookup.call_args.args[0].endswith("/DeckBridge/releases/latest")

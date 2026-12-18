@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.0] - 2026-12-17
+
+### Compatibility
+- Desktop builds now start offline. Choose Studio for pinned HTTPS on a private LAN or Tailscale. Pair again with a Studio-compatible Android client. Legacy HTTP pairing does not transfer to Studio, and Studio never falls back to HTTP.
+- Older clients can still use **Usar LAN clásica (HTTP)…** on a trusted network. Existing Windows firewall blocks stay in place.
+
+### Studio
+- Edit profiles on the computer, review revisions from the phone and share a snapshot only after confirmation. Profiles support folders, button states, press and release gestures, conditional steps and custom icons.
+- Use local app approvals, optional OBS scene control and the Windows session mixer. Studio reports supported controls, the active app when enabled, and action receipts across retries.
+- The Windows companion now opens on demand, runs without browser CDNs and pauses status polling when hidden. [Setup and compatibility guide](https://github.com/JUANES545/DeckBridgeAgent/blob/v2.0.0/STUDIO.md).
+
 ## [1.12.4] - 2026-12-17
 
 ### Fixed
