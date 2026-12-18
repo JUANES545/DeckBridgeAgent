@@ -162,15 +162,18 @@ class StudioHandler(BaseHTTPRequestHandler):
         config = self.path == BASE + "/config"
         if self.path not in (BASE + "/action", BASE + "/pair", BASE + "/config"):
             return self.reply(404, {"ok": False, "error": "not_found"}, close=True)
-        if config and not self.authenticated():
-            return self.reply(401, {"ok": False, "error": "unauthorized"}, close=True)
         try:
             if "Transfer-Encoding" in self.headers or len(self.headers.get_all("Content-Length", [])) != 1:
                 raise ValueError
             length = int(self.headers["Content-Length"])
             if not 0 < length <= (profiles.MAX_BYTES + 1024 if config else 32768):
                 raise ValueError
-            data = json.loads(self.rfile.read(length).decode("utf-8"), object_pairs_hook=profiles.unique)
+            raw_body = self.rfile.read(length)
+            if len(raw_body) != length:
+                raise ValueError
+            if config and not self.authenticated():
+                return self.reply(401, {"ok": False, "error": "unauthorized"})
+            data = json.loads(raw_body.decode("utf-8"), object_pairs_hook=profiles.unique)
             if not isinstance(data, dict):
                 raise ValueError
         except (ValueError, RecursionError):

@@ -199,14 +199,13 @@ def load(path: Path) -> dict:
 
 def write(path: Path, raw: bytes) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        try:
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with tmp:
             tmp.write(raw)
-            tmp.close()
-            os.replace(tmp.name, path)
-        finally:
-            tmp.close()
-            Path(tmp.name).unlink(missing_ok=True)
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
 
 
 def example(name: str) -> dict:

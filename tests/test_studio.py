@@ -54,7 +54,9 @@ def test_tls_pair_status_receipts_and_revocation(tmp_path, monkeypatch):
             assert request("config", token=token) == (204, None)
             profile = studio.profiles.example("Phone")
             proposal = {"base_revision": None, "profile": profile}
-            assert request("config", proposal)[0] == 401
+            socket = conn.sock
+            assert request("config", proposal) == (401, {"ok": False, "error": "unauthorized"})
+            assert conn.sock is socket
             code, review = request("config", proposal, token)
             assert code == 202 and review["pending"]
             assert request("config", token=token) == (204, None)
