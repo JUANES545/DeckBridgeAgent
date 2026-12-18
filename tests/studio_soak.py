@@ -58,7 +58,9 @@ def run_host(folder, port, channel, fail_sensor):
         finally:
             host.shutdown()
             worker.join()
-            studio_desktop._reader.close()
+            code = studio_desktop._reader.close()
+            if not fail_sensor:
+                assert code == 0, f"Native worker exit code {code}"
 
 
 def run(folder, cycles, duration):

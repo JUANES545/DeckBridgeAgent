@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import ctypes
+import gc
 import json
 import logging
 import multiprocessing
@@ -105,7 +106,13 @@ async def _windows_telemetry(channel):
     # references (including exception tracebacks) have been released.
     manager = None
     while await asyncio.to_thread(channel.poll, 60):
-        operation, value = channel.recv()
+        try:
+            message = channel.recv()
+        except EOFError:
+            return
+        if message is None:
+            return
+        operation, value = message
         try:
             if operation == "playback":
                 from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
@@ -131,6 +138,10 @@ def _telemetry_worker(channel):
             asyncio.run(_windows_telemetry(channel))
     except (EOFError, BrokenPipeError):
         return
+    finally:
+        # Collect cycles holding native interfaces on the owning thread, before
+        # comtypes' interpreter-exit hook tears down the apartment.
+        gc.collect()
 
 
 class WindowsTelemetry:
@@ -145,6 +156,10 @@ class WindowsTelemetry:
     def close(self):
         with self.lock:
             if self.channel is not None:
+                try:
+                    self.channel.send(None)
+                except (OSError, EOFError):
+                    logging.debug("Telemetry channel already closed")
                 self.channel.close()
                 self.channel = None
             if self.process is not None:
@@ -152,8 +167,12 @@ class WindowsTelemetry:
                 if self.process.is_alive():
                     self.process.terminate()
                     self.process.join(timeout=1)
+                exitcode = self.process.exitcode
                 self.process.close()
                 self.process = None
+                if exitcode:
+                    logging.warning("Native telemetry exited with code %s", exitcode)
+                return exitcode
 
     def request(self, operation, value=None):
         with self.lock:
