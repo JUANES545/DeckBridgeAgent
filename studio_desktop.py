@@ -12,10 +12,9 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
-from studio_integrations import mixer, obs
+from studio_integrations import sessions, obs
 
 
 def policy(folder: Path) -> dict:
@@ -66,26 +65,15 @@ def active_app() -> str | None:
     return None
 
 
-@contextmanager
-def endpoint():
-    import comtypes
-    from pycaw.pycaw import AudioUtilities
-    comtypes.CoInitialize()
-    try:
-        device = AudioUtilities.GetSpeakers()
-        if device is None:
-            raise OSError("No output device")
-        yield device.EndpointVolume
-    finally:
-        comtypes.CoUninitialize()
+def mixer(action: dict | None = None) -> list[dict]:
+    if sys.platform != "win32":
+        raise PermissionError("Windows only")
+    return _reader.request("mixer", action)
 
 
 def volume(level: int | None = None) -> tuple[int, bool]:
     if sys.platform == "win32":
-        with endpoint() as audio:
-            if level is not None:
-                audio.SetMasterVolumeLevelScalar(level / 100, None)
-            return round(audio.GetMasterVolumeLevelScalar() * 100), bool(audio.GetMute())
+        return _reader.request("volume", level)
     script = "set v to get volume settings\nreturn (output volume of v as text) & \":\" & (output muted of v as text)"
     if level is not None:
         script = f"set volume output volume {level}\n" + script
@@ -97,34 +85,56 @@ def volume(level: int | None = None) -> tuple[int, bool]:
     return int(value), muted == "true"
 
 
-async def _windows_playback(channel):
-    from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+def _windows_audio(operation, value):
+    from pycaw.pycaw import AudioUtilities
+    if operation == "mixer":
+        return sessions(AudioUtilities.GetAllSessions(), value)
+    if operation != "volume":
+        raise ValueError("Unknown audio operation")
+    device = AudioUtilities.GetSpeakers()
+    if device is None:
+        raise OSError("No output device")
+    audio = device.EndpointVolume
+    if value is not None:
+        audio.SetMasterVolumeLevelScalar(value / 100, None)
+    return round(audio.GetMasterVolumeLevelScalar() * 100), bool(audio.GetMute())
+
+
+async def _windows_telemetry(channel):
+    # comtypes initializes the importing thread. Keep it alive until all COM
+    # references (including exception tracebacks) have been released.
     manager = None
     while await asyncio.to_thread(channel.poll, 60):
-        if not channel.recv():
-            return
+        operation, value = channel.recv()
         try:
-            if manager is None:
-                manager = await asyncio.wait_for(Manager.request_async(), timeout=2)
-            session = manager.get_current_session()
-            name = session.get_playback_info().playback_status.name.lower() if session else None
-            channel.send(name if name in ("playing", "paused", "stopped") else None)
-        except (OSError, RuntimeError, TimeoutError) as exc:
-            logging.warning("Windows playback unavailable (%s)", type(exc).__name__)
-            manager = None
-            channel.send(None)
+            if operation == "playback":
+                from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
+                if manager is None:
+                    manager = await asyncio.wait_for(Manager.request_async(), timeout=2)
+                session = manager.get_current_session()
+                name = session.get_playback_info().playback_status.name.lower() if session else None
+                result = name if name in ("playing", "paused", "stopped") else None
+            else:
+                result = _windows_audio(operation, value)
+        except Exception as exc:
+            if operation == "playback":
+                manager = None
+            channel.send((type(exc).__name__, None))
+        else:
+            channel.send((None, result))
 
 
-def _playback_worker(channel):
+def _telemetry_worker(channel):
+    sys.coinit_flags = 0  # COINIT_MULTITHREADED, only in the native worker.
     try:
         with channel:
-            asyncio.run(_windows_playback(channel))
+            asyncio.run(_windows_telemetry(channel))
     except (EOFError, BrokenPipeError):
         return
 
 
-class PlaybackReader:
-    """Keep WinRT on one event loop, outside the HTTPS process and its request threads."""
+class WindowsTelemetry:
+    """Serialize WinRT and Core Audio in one process, isolated from HTTPS."""
 
     def __init__(self):
         self.lock = threading.RLock()
@@ -145,39 +155,47 @@ class PlaybackReader:
                 self.process.close()
                 self.process = None
 
-    def read(self):
+    def request(self, operation, value=None):
         with self.lock:
             if time.monotonic() < self.retry_at:
-                return None
+                raise OSError("Native telemetry is cooling down")
             try:
                 if self.process is None or not self.process.is_alive():
                     self.close()
                     ctx = multiprocessing.get_context("spawn")
                     self.channel, child = ctx.Pipe()
                     with child:
-                        process = ctx.Process(target=_playback_worker, args=(child,), daemon=True)
+                        process = ctx.Process(target=_telemetry_worker, args=(child,), daemon=True)
                         process.start()
                         self.process = process
-                self.channel.send(True)
+                self.channel.send((operation, value))
                 if not self.channel.poll(3):
                     raise TimeoutError
-                return self.channel.recv()
+                error, result = self.channel.recv()
             except (EOFError, OSError, RuntimeError) as exc:
                 self.close()
                 self.retry_at = time.monotonic() + 30
-                logging.warning("Playback worker disconnected (%s); retry in 30 s", type(exc).__name__)
-                return None
+                logging.warning("Telemetry worker disconnected (%s); retry in 30 s", type(exc).__name__)
+                raise OSError("Native telemetry interrupted") from exc
+            if error:
+                failure = {"ValueError": ValueError, "PermissionError": PermissionError}.get(error, OSError)
+                raise failure(f"Native {operation} unavailable ({error})")
+            return result
 
 
-_reader = PlaybackReader()
+_reader = WindowsTelemetry()
 atexit.register(_reader.close)
 
 
 def playback():
     if sys.platform == "win32":
-        return _reader.read()
+        return _reader.request("playback")
     # Avoid Apple Events prompts or starting a player just to poll it.
     return None
+
+
+def stop_telemetry():
+    _reader.close()
 
 
 def optional(fn):

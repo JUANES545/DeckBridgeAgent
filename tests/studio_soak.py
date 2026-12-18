@@ -41,7 +41,7 @@ def run_host(folder, port, channel, fail_sensor):
                 log.write("echo\n")
 
     if fail_sensor:
-        studio_desktop._playback_worker = exit_sensor
+        studio_desktop._telemetry_worker = exit_sensor
     with Echo(("127.0.0.1", port), folder) as host:
         host.RequestHandlerClass = DropFirstAck
         invitation = None if host.state.paired() else host.state.invite(*host.server_address)
@@ -51,6 +51,10 @@ def run_host(folder, port, channel, fail_sensor):
             channel.send((host.server_address, host.state.host_id, invitation))
             if channel.recv() != "stop":
                 raise RuntimeError("Unexpected control message")
+            if fail_sensor:
+                assert studio_desktop._reader.retry_at > 0, "Sensor failure was not exercised"
+            else:
+                assert studio_desktop._reader.retry_at == 0, "Unplanned native worker loss"
         finally:
             host.shutdown()
             worker.join()

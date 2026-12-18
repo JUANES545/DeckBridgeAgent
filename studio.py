@@ -285,7 +285,7 @@ def serve(address, folder, peer, window, owner=None, *, test_sync=False):
         finally:
             host.shutdown()
             worker.join()
-            desktop._reader.close()
+            desktop.stop_telemetry()
 
 
 def main(argv=None, *, window=False):

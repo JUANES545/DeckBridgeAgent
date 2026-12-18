@@ -104,3 +104,7 @@ With both devices online, `python studio.py --window --host <desktop-tailnet-ip>
 For a private integration handoff, omit `--window` and type `invite-file` at the console. Studio shows only a local filename inside the user-restricted temporary directory. The URI is single-use; the file expires after 120 seconds or on redemption. Never paste its contents into messages, logs or command arguments.
 
 Add `--test-sync` alongside `--test-peer` to test incoming proposals with disposable profiles. It does not enable desktop action dispatch.
+
+The echo receiver does not initialize native audio or playback sensors. In normal Windows mode, a separate process handles WinRT playback and Core Audio on one long-lived thread. A lost worker leaves HTTPS available and disables native telemetry for 30 seconds. Missing readings are `null`; the agent never retries a volume change automatically.
+
+`python -X faulthandler -u -m tests.studio_soak` runs the Windows CI soak on loopback. It uses a temporary certificate, one phone pairing and 12 process restarts over at least five minutes. It deliberately drops acknowledgements and interrupts one native worker. A separate execution counter checks that replaying a receipt does not dispatch the action twice. The client reads native status but sends only test echoes. It never contacts a phone.

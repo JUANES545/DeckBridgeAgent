@@ -3,7 +3,6 @@ import base64
 import hashlib
 import json
 import os
-import sys
 import uuid
 from contextlib import closing
 
@@ -55,18 +54,6 @@ def obs(config: dict, scene: str | None = None) -> dict:
                 "scenes": [s["sceneName"] for s in scenes["scenes"] if s["sceneName"] in allowed],
                 "recording": call("GetRecordStatus")["outputActive"],
                 "streaming": call("GetStreamStatus")["outputActive"]}
-
-
-def mixer(action: dict | None = None) -> list[dict]:
-    if sys.platform != "win32":
-        raise PermissionError("Windows only")
-    import comtypes
-    from pycaw.pycaw import AudioUtilities
-    comtypes.CoInitialize()
-    try:
-        return sessions(AudioUtilities.GetAllSessions(), action)
-    finally:
-        comtypes.CoUninitialize()
 
 
 def sessions(entries, action=None):
