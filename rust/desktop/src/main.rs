@@ -32,8 +32,12 @@ slint::slint! {
         in-out property <string> address: "127.0.0.1";
         in property <bool> online;
         in property <bool> legacy;
+        in property <bool> mac;
+        in property <bool> bridging;
+        in-out property <string> peer: "127.0.0.1";
         in property <bool> paired;
         in property <bool> pending;
+        in property <string> review;
         in property <string> status;
         in property <string> fingerprint;
         in property <string> incoming;
@@ -74,6 +78,11 @@ slint::slint! {
                 }
                 Text {text:root.status; wrap:word-wrap;}
                 Text {text:root.fingerprint; wrap:char-wrap;}
+                if root.mac && root.legacy && root.paired: HorizontalLayout {
+                    Text {text:"Android · IPv4"; vertical-alignment:center;}
+                    LineEdit {text <=> root.peer; enabled:!root.bridging; accessible-label:"IPv4 del teléfono vinculado";}
+                    Button {text:root.bridging ? "Detener Mac Bridge" : "Conectar Mac Bridge"; clicked => {root.service("bridge");}}
+                }
                 if root.paired: HorizontalLayout {
                     Button {text:root.media ? "Revocar multimedia" : "Permitir multimedia"; clicked => {root.service("media");}}
                     Button {text:root.shortcuts ? "Revocar atajos" : "Permitir atajos"; clicked => {root.service("shortcuts");}}
@@ -82,10 +91,15 @@ slint::slint! {
                 Text {text:root.recent; wrap:word-wrap;}
                 if root.inviting: Image {source:root.qr; image-fit:contain; image-rendering:pixelated; accessible-label:"QR de un solo uso"; }
                 if !root.inviting: Text {text:root.incoming; wrap:word-wrap; vertical-alignment:center;}
+                if root.review != "": TextEdit {
+                    text: root.review; read-only: true;
+                    accessible-label: "Perfil propuesto por el teléfono";
+                }
                 HorizontalLayout {
                     Button {text:"Compartir perfil"; enabled:root.paired && !root.legacy; clicked => {root.service("share");} }
                     Button {text:"Retirar"; enabled:root.paired && !root.legacy; clicked => {root.service("withdraw");} }
-                    Button {text:"Aceptar"; enabled:root.pending; clicked => {root.service("accept");} }
+                    if root.pending && !root.legacy && root.review == "": Button {text:"Revisar"; clicked => {root.service("review");}}
+                    Button {text:"Aceptar"; enabled:root.pending && (root.legacy || root.review != ""); clicked => {root.service("accept");} }
                     Button {text:"Rechazar"; enabled:root.pending; clicked => {root.service("reject");} }
                 }
                 HorizontalLayout {
@@ -191,21 +205,7 @@ impl View {
             .into(),
         );
         ui.set_pads(labels(&page["buttons"]));
-        let icons = page["buttons"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|b| {
-                match b["iconToken"]
-                    .as_str()
-                    .filter(|v| v.starts_with("data:image/png;"))
-                {
-                    Some(data) => service::artwork(&deck_core::image(data, 256)?),
-                    None => Ok(slint::Image::default()),
-                }
-            })
-            .collect::<Result<Vec<_>>>()?;
-        ui.set_artwork(ModelRc::new(VecModel::from(icons)));
+        self.restore_artwork(ui)?;
         ui.set_knobs(labels(&deck["knobs"]));
         ui.set_page(self.page as i32);
         ui.set_pages(pages.len() as i32);
@@ -235,6 +235,24 @@ impl View {
             }
             .into(),
         );
+        Ok(())
+    }
+    fn restore_artwork(&self, ui: &Studio) -> Result<()> {
+        let icons = self.editor.profile()["deck"]["pages"][self.page]["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                match b["iconToken"]
+                    .as_str()
+                    .filter(|v| v.starts_with("data:image/png;"))
+                {
+                    Some(data) => service::artwork(&deck_core::image(data, 256)?),
+                    None => Ok(slint::Image::default()),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ui.set_artwork(ModelRc::new(VecModel::from(icons)));
         Ok(())
     }
     fn pending(&self, ui: &Studio) -> bool {
@@ -310,6 +328,7 @@ impl View {
 
 fn main() -> Result<()> {
     let ui = Studio::new()?;
+    ui.set_mac(cfg!(target_os = "macos"));
     let state = Rc::new(RefCell::new(View {
         editor: Editor::new(starter("Media"))?,
         page: 0,
@@ -331,6 +350,9 @@ fn main() -> Result<()> {
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
         if tray.borrow().is_some() {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_artwork(ModelRc::default());
+            }
             return slint::CloseRequestResponse::HideWindow;
         }
         let view = state.borrow();
@@ -344,6 +366,7 @@ fn main() -> Result<()> {
     });
     ui.show()?;
     let _probe = if std::env::args().nth(1).as_deref() == Some("--smoke") {
+        ui.set_label("Unsaved draft".into());
         let timer = slint::Timer::default();
         let weak = ui.as_weak();
         let mut phase = 0;
@@ -357,7 +380,9 @@ fn main() -> Result<()> {
                     let _ = slint::quit_event_loop();
                 } else if phase % 2 == 1 {
                     ui.hide().unwrap();
+                    ui.set_artwork(ModelRc::default());
                 } else {
+                    assert_eq!(ui.get_label().as_str(), "Unsaved draft");
                     ui.show().unwrap();
                 }
             },

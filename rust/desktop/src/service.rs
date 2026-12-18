@@ -1,7 +1,7 @@
 use crate::{Studio, View, confirm};
 use anyhow::{Context, Result, ensure};
 use deck_agent::studio::{Listener, Shutdown, Store};
-use slint::{ComponentHandle, Image, Rgb8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, Image, Model, Rgb8Pixel, SharedPixelBuffer};
 use std::{cell::RefCell, net::SocketAddr, rc::Rc, sync::mpsc, time::Duration};
 use tray_icon::{
     Icon, TrayIcon, TrayIconBuilder,
@@ -214,10 +214,12 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 return Ok(());
             }
             let code=approval_code.borrow().clone();
+            let revision=live.borrow().as_ref().map(|host|host.client_revision.clone()).unwrap_or_default();
             let approval=match cmd.as_str(){
                 "shortcuts" if !ui.get_shortcuts()=>Some("¿Permitir atajos del catálogo, Intro y Escape? Actuarán en la aplicación enfocada."),
                 "media" if !ui.get_media()=>Some("¿Permitir al teléfono controlar la reproducción y el volumen del equipo?"),
                 "audio" if !ui.get_audio()=>Some("¿Permitir consultar y cambiar el audio, las sesiones o la salida de este equipo?"),
+                "bridge" if !ui.get_bridging()=>Some("¿Conectar por HTTP al puerto 8767 de la IP indicada? Se enviará el token sin cifrar. Usa solo un túnel local o una red privada de confianza."),
                 "forget"=>Some("¿Revocar el vínculo y retirar el perfil?"),
                 "share"=>Some("¿Compartir el perfil actual con el teléfono vinculado? Incluye texto e imágenes."),
                 "accept" if ui.get_legacy()=>Some("¿Coinciden el teléfono y el código? Aprueba solo si coinciden."),
@@ -237,6 +239,8 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     "pair"=>{ui.set_qr(qr(&db.qr()?)?);ui.set_inviting(true);}
                     "accept"|"reject"=>db.respond(&code,cmd=="accept")?,
                     "forget"=>db.unpair()?,
+                    "bridge" if db.bridge_active()=>db.stop_bridge(),
+                    "bridge"=>db.start_bridge(ui.get_peer().parse()?)?,
                     "shortcuts" if db.paired() => db.shortcuts = !ui.get_shortcuts(),
                     "media" if db.paired() => db.media = !ui.get_media(),
                     "audio" if db.paired() => db.audio = !ui.get_audio(),
@@ -295,7 +299,16 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     ensure!(!editor.pending(&ui),"Aplica tus cambios primero");
                     state.publish(Some(editor.editor.profile()))?;
                 }
-                "accept"|"reject"=>state.review(&host.client_revision,cmd=="accept")?,
+                "review"=>{
+                    let bytes=state.pending.as_deref().context("No hay propuesta")?;
+                    ensure!(deck_core::digest(bytes)==revision,"La propuesta cambió");
+                    ui.set_review(serde_json::to_string_pretty(&deck_core::decode(bytes)?)?.into());
+                }
+                "accept"|"reject"=>{
+                    ensure!(cmd!="accept"||(!ui.get_review().is_empty()&&revision==host.client_revision),"Revisa el perfil actual");
+                    state.review(&revision,cmd=="accept")?;
+                    ui.set_review("".into());
+                }
                 _=>{}
             }
             Ok(())
@@ -312,6 +325,10 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
         Duration::from_millis(250),
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            if ui.window().is_visible() && ui.get_artwork().row_count()==0
+                && let Err(e)=view.borrow().restore_artwork(&ui) {
+                ui.set_message(format!("No se pudieron restaurar los iconos: {e}").into());
+            }
             if !attempted {
                 attempted = true;
                 match start_tray() {
@@ -352,9 +369,11 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                         running.borrow_mut().take();
                         legacy.borrow_mut().take();
                         ui.set_legacy(false);
+                        ui.set_bridging(false);
                         ui.set_online(false);
                         ui.set_paired(false);
                         ui.set_pending(false);
+                        ui.set_review("".into());
                         ui.set_inviting(false);
                         ui.set_qr(Image::default());
                         ui.set_fingerprint("".into());
@@ -378,6 +397,9 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 ui.set_media(db.media);
                 ui.set_shortcuts(db.shortcuts);
                 ui.set_audio(db.audio);
+                ui.set_bridging(db.bridge_active());
+                let latest=db.last_result.map(|code|format!("Última acción · HTTP {code}")).unwrap_or_default();
+                ui.set_recent(format!("{} {latest}",db.bridge_status).into());
                 if !db.has_qr(){ui.set_inviting(false);ui.set_qr(Image::default());}
                 let (name,code)=request.unwrap_or_default();
                 ui.set_status(if db.paired(){"Vinculado · 127.0.0.1:8765"}else{"Sin vincular · 127.0.0.1:8765"}.into());
@@ -421,12 +443,15 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     "Sin vincular".to_owned()
                 };
                 ui.set_status(format!("{} · {label}", host.addr).into());
-                host.client_revision = s
+                let revision = s
                     .proposal
                     .as_ref()
                     .and_then(|p| p["revision"].as_str())
-                    .unwrap_or_default()
-                    .to_owned();
+                    .unwrap_or_default();
+                if revision != host.client_revision || s.pending.is_none() {
+                    ui.set_review("".into());
+                }
+                host.client_revision = revision.to_owned();
                 let proposal = s
                     .proposal
                     .as_ref()

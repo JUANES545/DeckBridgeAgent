@@ -21,8 +21,12 @@ pub fn error(code: u16, message: &str) -> Reply {
 pub fn action_hash(action: &Value) -> Result<Vec<u8>> {
     let mut ordered = action.clone();
     ordered.sort_all_objects();
+    Ok(Sha256::digest(ascii_json(&ordered)?).to_vec())
+}
+
+pub(crate) fn ascii_json(value: &Value) -> Result<String> {
     let mut ascii = String::new();
-    for unit in serde_json::to_string(&ordered)?.encode_utf16() {
+    for unit in serde_json::to_string(value)?.encode_utf16() {
         if unit < 127 {
             ascii.push(unit as u8 as char);
         } else {
@@ -30,7 +34,7 @@ pub fn action_hash(action: &Value) -> Result<Vec<u8>> {
             write!(ascii, "\\u{unit:04x}")?;
         }
     }
-    Ok(Sha256::digest(ascii).to_vec())
+    Ok(ascii)
 }
 
 fn secret() -> String {
@@ -303,4 +307,34 @@ impl State {
         }
         Ok((status, result))
     }
+}
+
+#[test]
+fn expired_invitation_and_stale_review_do_not_change_the_shared_profile() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut state = State::open(Owner::acquire(dir.path())?, "test".into())?;
+    let addr = "127.0.0.1:8768".parse()?;
+    let request = |uri: String| {
+        json!({"invite":uri.split_once("&invite=").unwrap().1,
+               "mobile_device_id":"ci","mobile_display_name":"CI"})
+    };
+    let expired = request(state.invite(addr)?);
+    state.invitation.as_mut().unwrap().1 = Instant::now();
+    assert_eq!(state.pair(&expired)?.0, 403);
+    let valid = request(state.invite(addr)?);
+    assert_eq!(state.pair(&valid)?.0, 200);
+    let draft = deck_core::editor::starter("Draft");
+    let (code, proposal) = state.propose(&json!({"base_revision":null,"profile":draft}));
+    assert_eq!(code, 202);
+    assert!(state.review("stale", true).is_err());
+    assert!(state.shared.is_none());
+    state.publish(Some(&deck_core::editor::starter("Local")))?;
+    let current = state.revision();
+    assert!(
+        state
+            .review(proposal["revision"].as_str().unwrap(), true)
+            .is_err()
+    );
+    assert_eq!(state.revision(), current);
+    Ok(())
 }

@@ -222,7 +222,7 @@ pub fn sensor(action: &Value) -> Result<Value> {
     native_audio(action)
 }
 
-fn audio(action: &Value) -> Result<Value> {
+pub(crate) fn audio(action: &Value) -> Result<Value> {
     let mut exe = std::env::current_exe()?;
     exe.set_file_name(if cfg!(windows) {
         "deck-audio.exe"

@@ -238,3 +238,30 @@ async fn handle(
     );
     out
 }
+
+#[tokio::test]
+async fn failed_bind_preserves_state_and_wrong_san_is_rejected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let occupied = TcpListener::bind("127.0.0.1:0")?;
+    let addr = SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, occupied.local_addr()?.port());
+    assert!(Listener::bind(addr, dir.path()).await.is_err());
+    assert!(dir.path().read_dir()?.next().is_none());
+    let original = certificate(dir.path(), addr)?;
+    assert!(certificate(dir.path(), "127.0.0.2:0".parse()?).is_err());
+    assert_eq!(certificate(dir.path(), addr)?.0, original.0);
+    Ok(())
+}
+
+#[test]
+fn expired_certificate_is_not_replaced() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut params = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])?;
+    params.not_before = OffsetDateTime::now_utc() - Duration::days(2);
+    params.not_after = OffsetDateTime::now_utc() - Duration::days(1);
+    let pem = params.self_signed(&rcgen::KeyPair::generate()?)?.pem();
+    let path = dir.path().join("identity.pem");
+    std::fs::write(&path, &pem)?;
+    assert!(certificate(dir.path(), "127.0.0.1:0".parse()?).is_err());
+    assert_eq!(std::fs::read_to_string(path)?, pem);
+    Ok(())
+}

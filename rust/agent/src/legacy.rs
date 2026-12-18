@@ -1,4 +1,4 @@
-//! Legacy contract preview: local test endpoints only. Approval belongs to the console.
+//! Classic listeners stay on loopback. Only the local operator can approve a link.
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
@@ -45,6 +45,9 @@ pub struct Legacy {
     pub media: bool,
     pub shortcuts: bool,
     pub audio: bool,
+    bridge: Option<tokio::sync::watch::Sender<Option<SocketAddr>>>,
+    pub bridge_status: &'static str,
+    pub last_result: Option<u16>,
 }
 impl Legacy {
     pub fn open(owner: crate::state::Owner) -> Result<Self> {
@@ -79,14 +82,46 @@ impl Legacy {
                 std::fs::remove_file(file)?;
             }
         }
+        self.stop_bridge();
         *self = Self {
             state: self.state.take(),
+            bridge: self.bridge.take(),
             ..Self::default()
         };
         Ok(())
     }
     pub fn paired(&self) -> bool {
         self.token.is_some()
+    }
+    pub fn bridge_active(&self) -> bool {
+        self.bridge
+            .as_ref()
+            .is_some_and(|sender| sender.borrow().is_some())
+    }
+    pub fn start_bridge(&mut self, ip: Ipv4Addr) -> Result<()> {
+        ensure!(
+            cfg!(target_os = "macos") && self.paired(),
+            "Mac vinculado requerido"
+        );
+        ensure!(
+            ip.is_loopback()
+                || ip.is_private()
+                || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1])),
+            "IPv4 privada requerida"
+        );
+        ensure!(!self.bridge_active(), "Bridge activo");
+        self.bridge
+            .as_ref()
+            .context("Bridge detenido")?
+            .send(Some(SocketAddr::from((ip, 8767))))?;
+        self.bridge_status = "Conectando";
+        Ok(())
+    }
+    pub fn stop_bridge(&mut self) {
+        if let Some(sender) = &self.bridge {
+            sender.send_replace(None);
+        }
+        self.bridge_status = "";
     }
     pub fn pending(&mut self) -> Option<(String, String)> {
         self.purge();
@@ -194,6 +229,8 @@ impl Legacy {
         s.body["pair_token"] = token.clone().into();
         s.body["status"] = "consumed".into();
         self.token = Some(token);
+        self.stop_bridge();
+        self.last_result = None;
         for other in self.sessions.values_mut() {
             if other.body["status"] == PENDING {
                 other.body["status"] = "superseded".into();
@@ -349,9 +386,12 @@ pub async fn run_local(
     let state = Arc::new(Mutex::new(Legacy::open(crate::state::Owner::acquire(
         folder,
     )?)?));
+    let (control, receiver) = tokio::sync::watch::channel(None);
+    state.lock().unwrap().bridge = Some(control);
     ready(state.clone());
     tokio::select! {
-        result=axum::serve(tcp,router(state))=>result?,
+        result=bridge_loop(state.clone(),receiver)=>result?,
+        result=axum::serve(tcp,router(state.clone()))=>result?,
         result=discover(udp,8765)=>result?,
         _=stop=>{}
     }
@@ -434,33 +474,28 @@ pub async fn serve() -> Result<()> {
     Ok(())
 }
 
-/// The preview exercises the outbound Mac Bridge contract against a local
-/// Android fixture only. It does not run discovery, ADB or input injection.
-pub async fn bridge_once(port: u16, token: &str) -> Result<Option<Value>> {
+async fn exchange(address: SocketAddr, token: &str, path: &str, body: String) -> Result<Value> {
     use http_body_util::{BodyExt, Full, Limited};
     use hyper::{Request, body::Bytes, client::conn::http1};
     use hyper_util::rt::TokioIo;
     use tokio::{net::TcpStream, time::timeout};
     ensure!(!token.trim().is_empty(), "missing pairing");
-    let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut action = None;
-    for (method, path, body, seconds) in [
-        ("GET", "/health", String::new(), 5),
-        ("POST", "/state", "{}".to_string(), 5),
-        ("GET", "/action/next", String::new(), 63),
-    ] {
-        let raw = timeout(Duration::from_secs(seconds), async {
-            let stream = TcpStream::connect(address).await?;
-            let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await?;
-            let request = Request::builder()
-                .method(method)
-                .uri(path)
-                .header("Host", address.to_string())
-                .header("X-DeckBridge-Pair-Token", token)
-                .header("Content-Type", "application/json")
-                .header("Connection", "close")
-                .body(Full::new(Bytes::from(body)))?;
-            let transport = tokio::spawn(conn);
+    let seconds = if path == "/action/next" { 63 } else { 5 };
+    let method = if path == "/state" { "POST" } else { "GET" };
+    let raw = timeout(Duration::from_secs(seconds), async {
+        let stream = TcpStream::connect(address).await?;
+        let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await?;
+        let mut request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("Host", address.to_string())
+            .header("Content-Type", "application/json")
+            .header("Connection", "close");
+        if path != "/health" {
+            request = request.header("X-DeckBridge-Pair-Token", token);
+        }
+        let request = request.body(Full::new(Bytes::from(body)))?;
+        let transfer = async move {
             let response = sender.send_request(request).await?;
             ensure!(
                 response.status() == StatusCode::OK,
@@ -471,50 +506,202 @@ pub async fn bridge_once(port: u16, token: &str) -> Result<Option<Value>> {
                 .await
                 .map_err(|_| anyhow::anyhow!("invalid bridge body"))?
                 .to_bytes();
-            drop(sender);
-            transport.await??;
             Ok::<_, anyhow::Error>(bytes)
-        })
-        .await??;
-        if method == "GET" {
-            let payload = deck_core::parse(&raw)?;
-            ensure!(payload["ok"] == true, "bridge error");
-            if path == "/action/next" && !payload["action"].is_null() {
-                ensure!(payload["action"].is_object(), "invalid action");
-                action = Some(payload["action"].clone());
+        };
+        // Dropping this future must also close an outstanding long poll.
+        let (bytes, ()) =
+            tokio::try_join!(transfer, async { conn.await.map_err(anyhow::Error::from) })?;
+        Ok::<_, anyhow::Error>(bytes)
+    })
+    .await??;
+    let payload = deck_core::parse(&raw)?;
+    ensure!(payload["ok"] == true, "bridge error");
+    Ok(payload)
+}
+
+async fn bridge_loop(
+    state: Shared,
+    mut control: tokio::sync::watch::Receiver<Option<SocketAddr>>,
+) -> Result<()> {
+    loop {
+        let address = *control.borrow_and_update();
+        if let Some(address) = address {
+            let token = state.lock().unwrap().token.clone();
+            let Some(token) = token else {
+                control.changed().await?;
+                continue;
+            };
+            let mut backoff = 1;
+            loop {
+                tokio::select! {
+                    biased;
+                    changed=control.changed()=>{changed?; break;}
+                    result=bridge_session(&state,address,&token,&mut backoff)=>{
+                        if result.is_ok() {break;}
+                        let mut db=state.lock().unwrap();
+                        if db.bridge_active() {db.bridge_status="Sin conexión · Reintentando";}
+                    }
+                }
+                tokio::select! {
+                    changed=control.changed()=>{changed?; break;}
+                    _=tokio::time::sleep(Duration::from_secs(backoff))=>{}
+                }
+                backoff = (backoff * 2).min(10);
             }
+        } else {
+            control.changed().await?;
         }
     }
-    Ok(action)
+}
+
+async fn bridge_session(
+    state: &Shared,
+    address: SocketAddr,
+    token: &str,
+    backoff: &mut u64,
+) -> Result<()> {
+    let health = exchange(address, token, "/health", String::new()).await?;
+    ensure!(
+        health["device"] == "android" && health["bridge_port"] == 8767 && health["paired"] == true,
+        "paired Android required"
+    );
+    let mut last = None;
+    let mut refresh = tokio::time::interval(Duration::from_secs(5));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    refresh.tick().await;
+    loop {
+        let poll = exchange(address, token, "/action/next", String::new());
+        tokio::pin!(poll);
+        loop {
+            let audio = state.lock().unwrap().audio;
+            let outputs = if audio {
+                tokio::task::spawn_blocking(|| {
+                    crate::platform::audio(&json!({"type":"status","outputs":true}))
+                })
+                .await?
+                .ok()
+            } else {
+                None
+            };
+            let snapshot = match outputs {
+                Some(list) => json!({"audio_outputs":list}),
+                None => json!({}),
+            };
+            if last.as_ref() != Some(&snapshot) {
+                // Android reads Content-Length UTF-8 bytes through a character reader.
+                let body = crate::state::ascii_json(&snapshot)?;
+                exchange(address, token, "/state", body).await?;
+                last = Some(snapshot);
+                let mut db = state.lock().unwrap();
+                ensure!(
+                    db.bridge_active() && db.token.as_deref() == Some(token),
+                    "bridge stopped"
+                );
+                db.bridge_status = "Conectado";
+            }
+            let reply = tokio::select! {
+                response=&mut poll=>response?,
+                _=refresh.tick()=>continue,
+            };
+            *backoff = 1;
+            let action = reply.get("action").context("missing action")?;
+            if action.is_null() {
+                break;
+            }
+            ensure!(action.is_object(), "invalid action");
+            let mut headers = HeaderMap::new();
+            headers.insert("X-DeckBridge-Pair-Token", token.parse()?);
+            let mut db = state.lock().unwrap();
+            ensure!(
+                db.bridge_active() && db.token.as_deref() == Some(token),
+                "bridge stopped"
+            );
+            let (code, _) = db.route("/action", Method::POST, &headers, action);
+            db.last_result = Some(code);
+            break;
+        }
+    }
 }
 
 #[tokio::test]
 async fn outbound_only_uses_the_paired_loopback_and_preserves_direction() -> Result<()> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let port = listener.local_addr()?.port();
+    let address = listener.local_addr()?;
     let secret = uuid::Uuid::new_v4().to_string();
     let expected = secret.clone();
-    let app = Router::new().fallback(any(move |headers: HeaderMap, uri: Uri, method: Method| {
-        let expected = expected.clone();
-        async move {
-            assert!(headers["X-DeckBridge-Pair-Token"] == expected);
-            match (method, uri.path()) {
-                (Method::GET, "/health") | (Method::POST, "/state") => {
-                    axum::Json(json!({"ok":true}))
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let polls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let app = Router::new().fallback(any(
+        move |headers: HeaderMap, uri: Uri, method: Method, body: Bytes| {
+            let tx = tx.clone();
+            let polls = polls.clone();
+            let expected = expected.clone();
+            async move {
+                if uri.path() == "/health" {
+                    assert!(!headers.contains_key("X-DeckBridge-Pair-Token"));
+                } else {
+                    assert!(headers["X-DeckBridge-Pair-Token"] == expected);
                 }
-                (Method::GET, "/action/next") => {
-                    axum::Json(json!({"ok":true,"action":{"type":"test_echo"}}))
+                tx.send(uri.path().to_owned()).unwrap();
+                match (method, uri.path()) {
+                    (Method::GET, "/health") => axum::Json(
+                        json!({"ok":true,"device":"android","bridge_port":8767,"paired":true}),
+                    ),
+                    (Method::POST, "/state") => {
+                        assert_eq!(deck_core::parse(&body).unwrap(), json!({}));
+                        axum::Json(json!({"ok":true}))
+                    }
+                    (Method::GET, "/action/next") => {
+                        match polls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                            0 => axum::Json(json!({"ok":false})),
+                            1 => axum::Json(json!({"ok":true,"action":null})),
+                            2 => axum::Json(json!({"ok":true,"action":{"type":"test_echo"}})),
+                            _ => std::future::pending().await,
+                        }
+                    }
+                    _ => panic!("unexpected method or path"),
                 }
-                _ => panic!("unexpected method or path"),
             }
-        }
-    }));
+        },
+    ));
     let task = tokio::spawn(async move { axum::serve(listener, app).await });
-    assert!(bridge_once(port, "").await.is_err());
-    assert_eq!(
-        bridge_once(port, &secret).await?,
-        Some(json!({"type":"test_echo"}))
+    assert!(
+        exchange(address, "", "/health", String::new())
+            .await
+            .is_err()
     );
+    let (sender, receiver) = tokio::sync::watch::channel(Some(address));
+    let state = Arc::new(Mutex::new(Legacy {
+        token: Some(secret),
+        bridge: Some(sender.clone()),
+        ..Default::default()
+    }));
+    let worker = tokio::spawn(bridge_loop(state.clone(), receiver));
+    for path in [
+        "/health",
+        "/state",
+        "/action/next",
+        "/health",
+        "/state",
+        "/action/next",
+        "/action/next",
+        "/action/next",
+    ] {
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), events.recv())
+                .await?
+                .as_deref(),
+            Some(path)
+        );
+    }
+    assert_eq!(state.lock().unwrap().last_result, Some(200));
+    state.lock().unwrap().unpair()?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(150), events.recv())
+            .await
+            .is_err()
+    );
+    worker.abort();
     task.abort();
     Ok(())
 }
