@@ -35,9 +35,11 @@ jobs:
           cargo fmt --all --check
       - name: Differential profile checks
         run: |
-          python -m pip install pillow
+          python -m pip install pillow cryptography
           cargo build --locked -p deck-core
           python rust/oracle.py
+      - run: cargo build --locked -p deck-agent
+      - run: python rust/tls_oracle.py
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --locked
