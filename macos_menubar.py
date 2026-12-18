@@ -41,7 +41,8 @@ class DeckBridgeMenuBar(rumps.App):
     in the background after the run loop starts.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, port: int = 8765) -> None:
+        self._http_port = port
         icon = _menubar_icon_path()
         super().__init__(
             "DeckBridge",
@@ -121,7 +122,10 @@ class DeckBridgeMenuBar(rumps.App):
             return
         try:
             from AppKit import NSApp
-            if not self._native_window.isVisible():
+            if not self._native_window.isVisible() and not self._native_window.isMiniaturized():
+                if self._native_webview is not None:
+                    self._native_webview.stopLoading()
+                    self._native_webview.loadHTMLString_baseURL_("", None)
                 self._native_window = None
                 self._native_webview = None
                 NSApp.setActivationPolicy_(1)  # Accessory — hides from Dock/Cmd-Tab
@@ -225,7 +229,7 @@ class DeckBridgeMenuBar(rumps.App):
         self._item_status.title = status_text
 
         if lan_ip:
-            self._item_ip.title = f"   {lan_ip}  ·  :8765"
+            self._item_ip.title = f"   {lan_ip}  ·  :{self._http_port}"
         else:
             self._item_ip.title = ""
 
@@ -244,6 +248,8 @@ class DeckBridgeMenuBar(rumps.App):
         # If already open, bring to front
         if self._native_window is not None:
             try:
+                if self._native_window.isMiniaturized():
+                    self._native_window.deminiaturize_(None)
                 self._native_window.makeKeyAndOrderFront_(None)
                 return
             except Exception:
@@ -274,10 +280,7 @@ class DeckBridgeMenuBar(rumps.App):
             wv = WKWebView.alloc().initWithFrame_configuration_(frame, cfg)
             win.setContentView_(wv)
 
-            # Load HTML content directly with base URL set to the agent's HTTP server.
-            # This avoids WKWebView blocking the CDN network requests that happen when
-            # loading from a plain http://localhost URL in a .app bundle context.
-            # The base URL ensures fetch('/api/status') resolves to http://localhost:8765/api/status.
+            # WKWebView needs an HTTP base for relative /api requests.
             try:
                 from macos_window import _html_path
                 html_path = _html_path()
@@ -285,13 +288,13 @@ class DeckBridgeMenuBar(rumps.App):
             except Exception:
                 html_content = None
 
-            base_url = NSURL.URLWithString_("http://localhost:8765/")
+            base_url = NSURL.URLWithString_(f"http://localhost:{self._http_port}/")
             if html_content:
                 wv.loadHTMLString_baseURL_(html_content, base_url)
             else:
                 # Fallback: load directly from HTTP
                 wv.loadRequest_(NSURLRequest.requestWithURL_(
-                    NSURL.URLWithString_("http://localhost:8765/ui")
+                    NSURL.URLWithString_(f"http://localhost:{self._http_port}/ui")
                 ))
 
             win.center()
@@ -313,8 +316,7 @@ class DeckBridgeMenuBar(rumps.App):
 
         except Exception as e:
             _LOG.error("failed to open native window: %s", e)
-            # Fallback to browser
-            subprocess.Popen(["open", "http://localhost:8765/ui"])
+            rumps.alert("DeckBridge", "No se pudo abrir la ventana. Consulta el registro del agente.")
 
     def pair_clicked(self, _sender: rumps.MenuItem) -> None:
         if self._trigger_pairing is not None:

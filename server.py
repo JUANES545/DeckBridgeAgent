@@ -1102,7 +1102,7 @@ def main() -> None:
 
     if sys.platform == "darwin":
         from macos_menubar import DeckBridgeMenuBar
-        mb = DeckBridgeMenuBar()
+        mb = DeckBridgeMenuBar(port)
         mb.set_ux_callbacks(
             lambda: ux.menu_host_qr_pairing(pairing),
             lambda: ux.menu_unpair(pairing),
@@ -1127,12 +1127,12 @@ def main() -> None:
 
     ux.on_server_ready(state_dir, port, lan_ip)
 
-    http_thread = threading.Thread(
-        target=httpd.serve_forever,
-        name="deckbridge-http",
-        daemon=True,
-    )
-    http_thread.start()
+    _no_gui = os.environ.get("DECKBRIDGE_NO_GUI", "").strip() == "1"
+    if sys.platform in ("win32", "darwin") and not _no_gui:
+        http_thread = threading.Thread(
+            target=httpd.serve_forever, name="deckbridge-http", daemon=True,
+        )
+        http_thread.start()
 
     # Start update checker in background (non-blocking, daemon thread).
     try:
@@ -1153,7 +1153,6 @@ def main() -> None:
     except Exception as _ue:
         logging.getLogger("deckbridge.update").warning("update checker failed to start: %s", _ue)
 
-    _no_gui = os.environ.get("DECKBRIDGE_NO_GUI", "").strip() == "1"
     if sys.platform not in ("darwin", "win32") or _no_gui:
         threading.Thread(
             target=ux.stdin_loop,
