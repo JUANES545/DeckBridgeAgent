@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail, ensure};
+use deck_agent::platform;
 use deck_agent::state::{Owner, State};
-use deck_agent::studio::echo;
 use deck_core::{LIMIT, decode, digest, editor::starter, encode, parse, read, save};
 use serde_json::{Value, json};
 use std::{
@@ -54,31 +54,22 @@ fn call(db: &State, name: &str, args: &Value) -> Result<Value> {
     };
     let (profile, expected) = match name {
         "desktop_status" | "run_authorized" => {
-            let catalog = folder.join("catalog.json");
-            let policy = if catalog.exists() {
-                parse(&read(&catalog)?)?
-            } else {
-                json!({})
-            };
+            let policy = platform::catalog(folder)?;
             let entries = policy["mcp"].as_object();
             if name == "desktop_status" {
-                let ids: Vec<_> = entries
-                    .into_iter()
-                    .flatten()
-                    .filter(|(_, action)| echo(action).is_ok())
-                    .map(|(id, _)| id)
-                    .collect();
-                return Ok(
-                    json!({"agent_os":if cfg!(windows){"windows"}else{"darwin"},"capabilities":["test_echo"],
-                    "volume":null,"muted":null,"active_app":null,"playback":null,"apps":[],"obs_hotkeys":[],"mixer":[],"obs":null,"authorized_actions":ids}),
-                );
+                let mut status = platform::status(&policy);
+                let ids: Vec<_> = entries.into_iter().flatten().map(|(id, _)| id).collect();
+                status["authorized_actions"] = json!(ids);
+                return Ok(status);
             }
             let id = text("action_id")?;
             let request = text("request_id")?;
             let Some(action) = entries.and_then(|e| e.get(id)) else {
                 return Ok(json!({"ok":false,"error":"not_allowed"}));
             };
-            return Ok(db.perform("mcp", request, action, echo)?.1);
+            return Ok(db
+                .perform("mcp", request, action, |a| platform::dispatch(&policy, a))?
+                .1);
         }
         "create_profile" => (starter(text("name")?), None),
         "read_profile" | "edit_profile" => {

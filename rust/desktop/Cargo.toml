@@ -13,3 +13,7 @@ serde_json.workspace = true
 slint = { version = "=1.14.1", default-features = false, features = ["std", "accessibility", "backend-winit", "renderer-software", "software-renderer-systemfonts", "compat-1-2"] }
 rfd = "0.15"
 qrcode = { version = "0.14", default-features = false }
+tokio = { version = "1", features = ["full"] }
+tempfile.workspace = true
+tray-icon = "0.21"
+png = "0.18"

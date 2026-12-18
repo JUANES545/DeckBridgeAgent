@@ -1,0 +1,312 @@
+//! Legacy contract preview: local test endpoints only. Approval belongs to the console.
+use anyhow::{Result, ensure};
+use axum::{
+    Router,
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, Method, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::any,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    net::{Ipv4Addr, SocketAddr},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use subtle::ConstantTimeEq;
+use tokio::net::UdpSocket;
+
+const QR: &str = "__deckbridge_qr_invite__";
+const MAGIC: &[u8] = b"DECKBRIDGE_DISCOVER_v1";
+const PENDING: &str = "pending_approval";
+fn os() -> &'static str {
+    if cfg!(windows) { "windows" } else { "darwin" }
+}
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+struct Session {
+    body: Value,
+    expires: Instant,
+}
+#[derive(Default)]
+pub struct Legacy {
+    sessions: HashMap<String, Session>,
+    token: Option<String>,
+}
+impl Legacy {
+    fn purge(&mut self) {
+        let instant = Instant::now();
+        self.sessions.retain(|_, s| {
+            if s.expires <= instant && s.body["status"] == PENDING {
+                s.body["status"] = "expired".into();
+            }
+            instant < s.expires + Duration::from_secs(120)
+        });
+    }
+    pub fn create(&mut self, device: &str) -> Result<Value> {
+        self.purge();
+        ensure!(
+            !device.trim().is_empty() && self.sessions.len() < 128,
+            "invalid session"
+        );
+        for session in self.sessions.values_mut() {
+            if session.body["status"] == PENDING
+                && (session.body["mobile_device_id"] == device
+                    || session.body["mobile_device_id"] == QR)
+            {
+                session.body["status"] = "superseded".into();
+            }
+        }
+        let id = format!("ps_{}", uuid::Uuid::new_v4().simple());
+        let chars = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+        let code: String = (0..6)
+            .map(|_| chars[rand::random_range(0..chars.len())] as char)
+            .collect();
+        let start = now();
+        let body = json!({"ok":true,"session_id":id,"pairing_code":code,"mobile_device_id":device,"created_at_ms":start,
+                         "expires_at_ms":start+900000,"status":PENDING});
+        self.sessions.insert(
+            id,
+            Session {
+                body: body.clone(),
+                expires: Instant::now() + Duration::from_secs(900),
+            },
+        );
+        Ok(body)
+    }
+    pub fn respond(&mut self, code: &str, approve: bool) -> Result<()> {
+        self.purge();
+        let pending: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|(_, s)| {
+                s.body["status"] == PENDING
+                    && s.body["pairing_code"] == code
+                    && s.body["mobile_device_id"] != QR
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        ensure!(pending.len() == 1, "no unique pending request");
+        let s = self.sessions.get_mut(&pending[0]).unwrap();
+        if !approve {
+            s.body["status"] = "rejected".into();
+            return Ok(());
+        }
+        let token = format!("pt_{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
+        s.body["pair_token"] = token.clone().into();
+        s.body["status"] = "consumed".into();
+        self.token = Some(token);
+        for other in self.sessions.values_mut() {
+            if other.body["status"] == PENDING {
+                other.body["status"] = "superseded".into();
+            }
+        }
+        Ok(())
+    }
+    fn route(
+        &mut self,
+        path: &str,
+        method: Method,
+        headers: &HeaderMap,
+        data: &Value,
+    ) -> (u16, Value) {
+        self.purge();
+        let paired = self.token.is_some();
+        let pending = self.sessions.values().any(|s| s.body["status"] == PENDING);
+        let label = match (paired, pending) {
+            (true, true) => "paired_with_pending",
+            (true, false) => "paired",
+            (false, true) => "waiting_for_confirmation",
+            _ => "idle",
+        };
+        let token = headers
+            .get("X-DeckBridge-Pair-Token")
+            .and_then(|h| h.to_str().ok());
+        let valid = token
+            .zip(self.token.as_ref())
+            .is_some_and(|(a, b)| bool::from(a.as_bytes().ct_eq(b.as_bytes())));
+        let err = crate::state::error;
+        if method == Method::GET {
+            if path == "/health" {
+                let mut p = json!({"agent_state":label,"paired":paired,"action_requires_pair_token":paired});
+                if token.is_some() {
+                    p["pair_token_valid"] = valid.into();
+                }
+                return (
+                    200,
+                    json!({"ok":true,"agent_os":os(),"pairing":p,"lan_discovery":{"listening":true}}),
+                );
+            }
+            if path == "/api/status" {
+                return (
+                    200,
+                    json!({"state":label,"lan_ip":"127.0.0.1","port":8765,"udp_ok":true,"last_actions":[],"version":crate::studio::VERSION}),
+                );
+            }
+            if let Some(id) = path.strip_prefix("/v1/pairing/sessions/") {
+                return self
+                    .sessions
+                    .get(id)
+                    .map_or_else(|| err(404, "session_not_found"), |s| (200, s.body.clone()));
+            }
+        }
+        if method == Method::POST {
+            let device = data["mobile_device_id"].as_str().unwrap_or("").trim();
+            if path == "/v1/pairing/sessions" || path == "/v1/pairing/host/qr-sessions" {
+                if device == QR {
+                    return err(400, "invalid_device");
+                }
+                return match self.create(if path.ends_with("qr-sessions") {
+                    QR
+                } else {
+                    device
+                }) {
+                    Ok(v) => (200, v),
+                    Err(_) => err(400, "invalid_session"),
+                };
+            }
+            if let Some((id, op)) = path
+                .strip_prefix("/v1/pairing/sessions/")
+                .and_then(|s| s.split_once('/'))
+            {
+                let Some(s) = self.sessions.get_mut(id) else {
+                    return err(404, "session_not_found");
+                };
+                if s.body["status"] != PENDING || device.is_empty() || device == QR {
+                    return err(400, "invalid_session");
+                }
+                if op == "claim" && s.body["mobile_device_id"] == QR {
+                    s.body["mobile_device_id"] = device.into();
+                }
+                if s.body["mobile_device_id"] != device {
+                    return err(409, "device_mismatch");
+                }
+                if op == "cancel" {
+                    s.body["status"] = "cancelled".into();
+                } else if op != "claim" {
+                    return err(404, "not_found");
+                }
+                return (200, json!({"ok":true,"session_id":id}));
+            }
+            if path == "/action" {
+                if !valid {
+                    return err(401, "pair_token_required");
+                }
+                if crate::studio::echo(data).is_ok() {
+                    return (200, json!({"ok":true}));
+                }
+                return err(403, "actions_disabled");
+            }
+        }
+        err(404, "not_found")
+    }
+}
+type Shared = Arc<Mutex<Legacy>>;
+async fn request(
+    State(s): State<Shared>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let data = if body.is_empty() {
+        json!({})
+    } else {
+        match deck_core::parse(&body) {
+            Ok(v) if v.is_object() => v,
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({"ok":false,"error":"invalid_json"})),
+                )
+                    .into_response();
+            }
+        }
+    };
+    let (code, response) = s.lock().unwrap().route(uri.path(), method, &headers, &data);
+    (StatusCode::from_u16(code).unwrap(), axum::Json(response)).into_response()
+}
+pub fn router(state: Shared) -> Router {
+    Router::new()
+        .fallback(any(request))
+        .layer(DefaultBodyLimit::max(32768))
+        .with_state(state)
+}
+pub async fn discover(socket: UdpSocket, port: u16) -> Result<()> {
+    ensure!(socket.local_addr()?.ip().is_loopback(), "loopback only");
+    let mut buffer = [0; 512];
+    loop {
+        let (size, peer) = socket.recv_from(&mut buffer).await?;
+        if peer.ip().is_loopback() && buffer[..size].starts_with(MAGIC) {
+            let reply = json!({"ok":true,"ip":Ipv4Addr::LOCALHOST,"port":port,"agent_os":os()});
+            socket.send_to(reply.to_string().as_bytes(), peer).await?;
+        }
+    }
+}
+pub async fn serve() -> Result<()> {
+    let tcp = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 8765))).await?;
+    let udp = UdpSocket::bind("127.0.0.1:8766").await?;
+    let state = Shared::default();
+    let db = state.clone();
+    let console = tokio::task::spawn_blocking(move || {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if line == "quit" {
+                break;
+            }
+            let mut db = db.lock().unwrap();
+            if line == "unpair" {
+                *db = Legacy::default();
+                continue;
+            }
+            if let Some((op, code)) = line.split_once(' ')
+                && matches!(op, "approve" | "reject")
+                && db.respond(code, op == "approve").is_ok()
+            {
+                println!("ok");
+            } else {
+                eprintln!("Use approve CODE, reject CODE, unpair or quit");
+            }
+        }
+    });
+    tokio::select! {
+        result=axum::serve(tcp,router(state))=>result?,
+        result=discover(udp,8765)=>result?,
+        result=console=>result?,
+    }
+    Ok(())
+}
+
+#[test]
+fn claim_requires_local_approval_and_matches_device() {
+    let mut db = Legacy::default();
+    let qr = db.create(QR).unwrap();
+    let code = qr["pairing_code"].as_str().unwrap();
+    assert!(db.respond(code, true).is_err());
+    let path = format!(
+        "/v1/pairing/sessions/{}/claim",
+        qr["session_id"].as_str().unwrap()
+    );
+    for (device, status) in [("one", 200), ("one", 200), ("two", 409)] {
+        assert_eq!(
+            db.route(
+                &path,
+                Method::POST,
+                &HeaderMap::new(),
+                &json!({"mobile_device_id":device})
+            )
+            .0,
+            status
+        );
+    }
+    db.respond(code, true).unwrap();
+    assert!(db.token.is_some());
+    assert!(db.respond(code, true).is_err());
+}

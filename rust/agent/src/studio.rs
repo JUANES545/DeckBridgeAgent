@@ -81,7 +81,7 @@ impl Listener {
         socket.set_nonblocking(true)?;
         let owner = Owner::acquire(folder)?;
         let (pin, pem) = certificate(folder, addr)?;
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let tls = RustlsConfig::from_pem(pem.clone(), pem).await?;
         let state = Arc::new(Mutex::new(State::open(owner, pin)?));
         Ok(Self {
@@ -170,13 +170,18 @@ fn request(
                 None => StatusCode::NO_CONTENT.into_response(),
             });
         }
-        return Ok(response((
-            200,
-            json!({"ok":true,"host_id":state.host_id,"protocol":1,"agent_version":VERSION,
-            "agent_os":if cfg!(windows){"windows"}else{"darwin"},"capabilities":["test_echo","profile_sync"],
-            "volume":null,"muted":null,"playback":null,"active_app":null,"apps":[],"obs_hotkeys":[],"obs":null,"mixer":[],
-            "config_revision":state.revision(),"config_proposal":state.proposal}),
-        )));
+        let mut snapshot = crate::platform::status(&crate::platform::catalog(&state.owner.folder)?);
+        snapshot["capabilities"]
+            .as_array_mut()
+            .unwrap()
+            .push("profile_sync".into());
+        snapshot["ok"] = true.into();
+        snapshot["host_id"] = state.host_id.clone().into();
+        snapshot["protocol"] = 1.into();
+        snapshot["agent_version"] = VERSION.into();
+        snapshot["config_revision"] = json!(state.revision());
+        snapshot["config_proposal"] = json!(state.proposal);
+        return Ok(response((200, snapshot)));
     }
     let data = match parse(&body) {
         Ok(v) if v.is_object() => v,
@@ -189,7 +194,13 @@ fn request(
             "phone",
             data["id"].as_str().unwrap_or_default(),
             &data["action"],
-            echo,
+            |action| {
+                crate::platform::dispatch(
+                    &crate::platform::catalog(&state.owner.folder)
+                        .map_err(|_| (403, "not_allowed"))?,
+                    action,
+                )
+            },
         )?,
     }))
 }
