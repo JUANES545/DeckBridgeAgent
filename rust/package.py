@@ -19,10 +19,7 @@ shutil.copy(ROOT / ("builds/windows/DeckBridge.ico" if EXT else "builds/mac/Deck
 for name in ("deckbridge-preview", "deck-mcp", "deck-codec", "deck-audio", "studio-probe", "legacy-probe"):
     binary = DIST / (name + EXT)
     shutil.copy2(BIN / binary.name, binary)
-    if sys.platform == "darwin":
-        subprocess.run([bundle / "MacOS/deckbridge-preview", "--smoke"], check=True, timeout=70)
-        subprocess.run(["ditto", "-c", "-k", "--keepParent", DIST, ROOT / "DeckBridge-Preview-macOS.zip"], check=True)
-    else:
+    if EXT:
         import pefile
         with pefile.PE(str(binary)) as pe:
             modules = [entry.dll.decode().lower() for entry in pe.DIRECTORY_ENTRY_IMPORT]
@@ -62,8 +59,9 @@ if sys.platform == "darwin":
     for name in ("deckbridge-preview", "deck-audio"):
         shutil.copy2(DIST / name, bundle / "MacOS")
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", bundle.parent], check=True)
-
-if EXT:
+    subprocess.run([bundle / "MacOS/deckbridge-preview", "--smoke"], check=True, timeout=70)
+    subprocess.run(["ditto", "-c", "-k", "--keepParent", DIST, ROOT / "DeckBridge-Preview-macOS.zip"], check=True)
+else:
     started = time.monotonic()
     child = subprocess.Popen([DIST / "deckbridge-preview.exe", "--smoke"])
     try:

@@ -253,6 +253,8 @@ pub async fn discover(socket: UdpSocket, port: u16) -> Result<()> {
 pub async fn serve() -> Result<()> {
     let tcp = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 8765))).await?;
     let udp = UdpSocket::bind("127.0.0.1:8766").await?;
+    println!("ready");
+    std::io::Write::flush(&mut std::io::stdout())?;
     let state = Shared::default();
     let db = state.clone();
     let console = tokio::task::spawn_blocking(move || {
@@ -260,94 +262,6 @@ pub async fn serve() -> Result<()> {
             let Ok(line) = line else { break };
             if line == "quit" {
                 break;
-            }
-
-            /// The preview exercises the outbound Mac Bridge contract against a local
-            /// Android fixture only. It does not run discovery, ADB or input injection.
-            pub async fn bridge_once(port: u16, token: &str) -> Result<Option<Value>> {
-                use http_body_util::{BodyExt, Full, Limited};
-                use hyper::{Request, body::Bytes, client::conn::http1};
-                use hyper_util::rt::TokioIo;
-                use tokio::{net::TcpStream, time::timeout};
-                ensure!(!token.trim().is_empty(), "missing pairing");
-                let address = SocketAddr::from(([127, 0, 0, 1], port));
-                let mut action = None;
-                for (method, path, body, seconds) in [
-                    ("GET", "/health", String::new(), 5),
-                    ("POST", "/state", "{}".to_string(), 5),
-                    ("GET", "/action/next", String::new(), 63),
-                ] {
-                    let raw = timeout(Duration::from_secs(seconds), async {
-                        let stream = TcpStream::connect(address).await?;
-                        let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await?;
-                        let request = Request::builder()
-                            .method(method)
-                            .uri(path)
-                            .header("Host", address.to_string())
-                            .header("X-DeckBridge-Pair-Token", token)
-                            .header("Content-Type", "application/json")
-                            .header("Connection", "close")
-                            .body(Full::new(Bytes::from(body)))?;
-                        let transport = tokio::spawn(conn);
-                        let response = sender.send_request(request).await?;
-                        ensure!(
-                            response.status() == StatusCode::OK,
-                            "bridge rejected request"
-                        );
-                        let bytes = Limited::new(response.into_body(), 32768)
-                            .collect()
-                            .await
-                            .map_err(|_| anyhow::anyhow!("invalid bridge body"))?
-                            .to_bytes();
-                        drop(sender);
-                        transport.await??;
-                        Ok::<_, anyhow::Error>(bytes)
-                    })
-                    .await??;
-                    if method == "GET" {
-                        let payload = deck_core::parse(&raw)?;
-                        ensure!(payload["ok"] == true, "bridge error");
-                        if path == "/action/next" && !payload["action"].is_null() {
-                            ensure!(payload["action"].is_object(), "invalid action");
-                            action = Some(payload["action"].clone());
-                        }
-                    }
-                }
-                Ok(action)
-            }
-
-            #[tokio::test]
-            async fn outbound_only_uses_the_paired_loopback_and_preserves_direction() -> Result<()>
-            {
-                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-                let port = listener.local_addr()?.port();
-                let secret = uuid::Uuid::new_v4().to_string();
-                let expected = secret.clone();
-                let app = Router::new().fallback(any(
-                    move |headers: HeaderMap, uri: Uri, method: Method| {
-                        let expected = expected.clone();
-                        async move {
-                            assert!(headers["X-DeckBridge-Pair-Token"] == expected);
-                            match (method, uri.path()) {
-                                (Method::GET, "/health") | (Method::POST, "/state") => {
-                                    axum::Json(json!({"ok":true}))
-                                }
-                                (Method::GET, "/action/next") => {
-                                    axum::Json(json!({"ok":true,"action":{"type":"test_echo"}}))
-                                }
-                                _ => panic!("unexpected method or path"),
-                            }
-                        }
-                    },
-                ));
-                let task = tokio::spawn(async move { axum::serve(listener, app).await });
-                assert!(bridge_once(port, "").await.is_err());
-                assert_eq!(
-                    bridge_once(port, &secret).await?,
-                    Some(json!({"type":"test_echo"}))
-                );
-                task.abort();
-                Ok(())
             }
             let mut db = db.lock().unwrap();
             if line == "unpair" {
@@ -369,6 +283,91 @@ pub async fn serve() -> Result<()> {
         result=discover(udp,8765)=>result?,
         result=console=>result?,
     }
+    Ok(())
+}
+
+/// The preview exercises the outbound Mac Bridge contract against a local
+/// Android fixture only. It does not run discovery, ADB or input injection.
+pub async fn bridge_once(port: u16, token: &str) -> Result<Option<Value>> {
+    use http_body_util::{BodyExt, Full, Limited};
+    use hyper::{Request, body::Bytes, client::conn::http1};
+    use hyper_util::rt::TokioIo;
+    use tokio::{net::TcpStream, time::timeout};
+    ensure!(!token.trim().is_empty(), "missing pairing");
+    let address = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut action = None;
+    for (method, path, body, seconds) in [
+        ("GET", "/health", String::new(), 5),
+        ("POST", "/state", "{}".to_string(), 5),
+        ("GET", "/action/next", String::new(), 63),
+    ] {
+        let raw = timeout(Duration::from_secs(seconds), async {
+            let stream = TcpStream::connect(address).await?;
+            let (mut sender, conn) = http1::handshake(TokioIo::new(stream)).await?;
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header("Host", address.to_string())
+                .header("X-DeckBridge-Pair-Token", token)
+                .header("Content-Type", "application/json")
+                .header("Connection", "close")
+                .body(Full::new(Bytes::from(body)))?;
+            let transport = tokio::spawn(conn);
+            let response = sender.send_request(request).await?;
+            ensure!(
+                response.status() == StatusCode::OK,
+                "bridge rejected request"
+            );
+            let bytes = Limited::new(response.into_body(), 32768)
+                .collect()
+                .await
+                .map_err(|_| anyhow::anyhow!("invalid bridge body"))?
+                .to_bytes();
+            drop(sender);
+            transport.await??;
+            Ok::<_, anyhow::Error>(bytes)
+        })
+        .await??;
+        if method == "GET" {
+            let payload = deck_core::parse(&raw)?;
+            ensure!(payload["ok"] == true, "bridge error");
+            if path == "/action/next" && !payload["action"].is_null() {
+                ensure!(payload["action"].is_object(), "invalid action");
+                action = Some(payload["action"].clone());
+            }
+        }
+    }
+    Ok(action)
+}
+
+#[tokio::test]
+async fn outbound_only_uses_the_paired_loopback_and_preserves_direction() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let port = listener.local_addr()?.port();
+    let secret = uuid::Uuid::new_v4().to_string();
+    let expected = secret.clone();
+    let app = Router::new().fallback(any(move |headers: HeaderMap, uri: Uri, method: Method| {
+        let expected = expected.clone();
+        async move {
+            assert!(headers["X-DeckBridge-Pair-Token"] == expected);
+            match (method, uri.path()) {
+                (Method::GET, "/health") | (Method::POST, "/state") => {
+                    axum::Json(json!({"ok":true}))
+                }
+                (Method::GET, "/action/next") => {
+                    axum::Json(json!({"ok":true,"action":{"type":"test_echo"}}))
+                }
+                _ => panic!("unexpected method or path"),
+            }
+        }
+    }));
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    assert!(bridge_once(port, "").await.is_err());
+    assert_eq!(
+        bridge_once(port, &secret).await?,
+        Some(json!({"type":"test_echo"}))
+    );
+    task.abort();
     Ok(())
 }
 
