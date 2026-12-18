@@ -7,11 +7,13 @@ use deck_core::{
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
+mod service;
 
 slint::slint! {
     import { Button, LineEdit, TextEdit, AboutSlint } from "std-widgets.slint";
     export component Studio inherits Window {
         title: "DeckBridge · Rust Preview";
+        icon: @image-url("../../../ui/agent.png");
         min-width: 760px; min-height: 530px;
         preferred-width: 920px; preferred-height: 640px;
         in property <[string]> pads;
@@ -25,6 +27,17 @@ slint::slint! {
         in-out property <string> properties;
         in-out property <string> message;
         in-out property <bool> about;
+        in-out property <bool> settings;
+        in-out property <string> address: "127.0.0.1";
+        in property <bool> online;
+        in property <bool> paired;
+        in property <bool> pending;
+        in property <string> status;
+        in property <string> fingerprint;
+        in property <string> incoming;
+        in property <image> qr;
+        in property <bool> inviting;
+        callback service(string);
         callback command(string, int);
         VerticalLayout {
             padding: 16px; spacing: 12px;
@@ -33,13 +46,34 @@ slint::slint! {
                 Button { text: "Abrir…"; clicked => {root.command("open",0);} }
                 Button { text: "Guardar"; primary: true; clicked => {root.command("save",0);} }
                 Button { text: "Guardar copia…"; clicked => {root.command("copy",0);} }
+                Button { text: root.settings ? "Editor" : "Studio"; clicked => {root.about=false; root.settings=!root.settings;} }
                 Button { text: root.about ? "Volver" : "Acerca de"; clicked => {root.about = !root.about;} }
             }
             if root.about : VerticalLayout {
                 Text { text: "DeckBridge · Vista previa nativa"; horizontal-alignment: center; }
                 AboutSlint {}
             }
-            if !root.about : HorizontalLayout {
+            if root.settings && !root.about : VerticalLayout {
+                spacing:8px;
+                Text { text:"Studio HTTPS · Vista previa aislada · Solo eco y perfiles"; font-size:18px; }
+                HorizontalLayout {
+                    LineEdit { text <=> root.address; enabled: !root.online; accessible-label:"IPv4 local"; }
+                    Button { text:root.online ? "Detener Studio" : "Activar HTTPS"; clicked => {root.service("toggle");} }
+                    Button { text:root.inviting ? "Cancelar QR" : "Vincular"; enabled: root.online && !root.paired; clicked => {root.service("pair");} }
+                    Button { text:"Olvidar"; enabled:root.paired; clicked => {root.service("forget");} }
+                }
+                Text {text:root.status; wrap:word-wrap;}
+                Text {text:root.fingerprint; wrap:char-wrap;}
+                if root.inviting: Image {source:root.qr; image-fit:contain; image-rendering:pixelated; accessible-label:"QR de un solo uso"; }
+                if !root.inviting: Text {text:root.incoming; wrap:word-wrap; vertical-alignment:center;}
+                HorizontalLayout {
+                    Button {text:"Compartir perfil"; enabled:root.paired; clicked => {root.service("share");} }
+                    Button {text:"Retirar"; enabled:root.paired; clicked => {root.service("withdraw");} }
+                    Button {text:"Aceptar"; enabled:root.pending; clicked => {root.service("accept");} }
+                    Button {text:"Rechazar"; enabled:root.pending; clicked => {root.service("reject");} }
+                }
+            }
+            if !root.about && !root.settings : HorizontalLayout {
                 spacing: 16px;
                 VerticalLayout {
                     spacing: 8px;
@@ -241,6 +275,8 @@ fn main() -> Result<()> {
     }));
     state.borrow_mut().refresh(&ui)?;
     let view = state.clone();
+    let runtime = service::attach(&ui, state.clone())?;
+    let tray = runtime.tray.clone();
     let weak = ui.as_weak();
     ui.on_command(move |cmd, n| {
         if let Some(ui) = weak.upgrade()
@@ -251,14 +287,43 @@ fn main() -> Result<()> {
     });
     let weak = ui.as_weak();
     ui.window().on_close_requested(move || {
+        if tray.borrow().is_some() {
+            return slint::CloseRequestResponse::HideWindow;
+        }
         let view = state.borrow();
         if (view.editor.dirty() || weak.upgrade().is_some_and(|ui| view.pending(&ui))) && !confirm()
         {
             slint::CloseRequestResponse::KeepWindowShown
         } else {
+            let _ = slint::quit_event_loop();
             slint::CloseRequestResponse::HideWindow
         }
     });
-    ui.run()?;
+    ui.show()?;
+    let _probe = if std::env::args().nth(1).as_deref() == Some("--smoke") {
+        let timer = slint::Timer::default();
+        let weak = ui.as_weak();
+        let mut phase = 0;
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_secs(2),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                phase += 1;
+                if phase > 12 {
+                    let _ = slint::quit_event_loop();
+                } else if phase % 2 == 1 {
+                    ui.hide().unwrap();
+                } else {
+                    ui.show().unwrap();
+                }
+            },
+        );
+        Some(timer)
+    } else {
+        None
+    };
+    slint::run_event_loop_until_quit()?;
+    drop(runtime);
     Ok(())
 }
