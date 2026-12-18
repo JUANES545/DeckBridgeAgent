@@ -229,7 +229,7 @@
     .dot-pulse { animation: pulse-dot 1.4s ease-in-out infinite; }
   </style>
 </head>
-<body x-data="deckbridge()" x-init="init()">
+<body x-data="deckbridge()">
   <!-- Invisible drag strip for frameless pywebview window on Windows -->
   <div id="drag-handle"></div>
 
@@ -386,15 +386,34 @@
         update_available: false,
         update_version: null,
         update_url: null,
+        timer: null,
+        request: null,
+        stopped: false,
 
         init() {
-          setInterval(() => this.poll(), 1000);
-          this.poll();
+          this.onVisibility = () => {
+            clearTimeout(this.timer);
+            if (document.hidden) this.request?.abort();
+            else this.poll();
+          };
+          document.addEventListener('visibilitychange', this.onVisibility);
+          this.onVisibility();
+        },
+
+        destroy() {
+          this.stopped = true;
+          clearTimeout(this.timer);
+          this.request?.abort();
+          document.removeEventListener('visibilitychange', this.onVisibility);
         },
 
         async poll() {
+          if (this.stopped || document.hidden || this.request) return;
+          const request = this.request = new AbortController();
+          const timeout = setTimeout(() => request.abort(), 5000);
           try {
-            const resp = await fetch('/api/status');
+            const resp = await fetch('/api/status', {signal: request.signal});
+            if (!resp.ok) throw new Error('status');
             const s = await resp.json();
             if (s) {
               this.state            = s.state            ?? this.state;
@@ -414,7 +433,11 @@
               this.loading          = false;
             }
           } catch (e) {
-            // agent may be restarting
+            if (!document.hidden) this.state = 'error';
+          } finally {
+            clearTimeout(timeout);
+            this.request = null;
+            if (!this.stopped && !document.hidden) this.timer = setTimeout(() => this.poll(), 1000);
           }
         },
 

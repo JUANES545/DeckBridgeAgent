@@ -13,6 +13,27 @@ if sys.platform != "win32":
 import server
 
 
+def test_companion_is_lazy_and_reopens_after_native_close(monkeypatch):
+    import windows_tray
+    monkeypatch.setattr(windows_tray.pystray, "Icon", Mock())
+    monkeypatch.setattr(windows_tray, "_tray_icon_image", Mock())
+    first, second = Mock(), Mock()
+    factory = Mock(side_effect=[first, second])
+    monkeypatch.setattr(windows_tray.multiprocessing, "Process", factory)
+    tray = windows_tray.WindowsTray(18767)
+    factory.assert_not_called()
+    tray.open_window_clicked(tray._icon, None)
+    assert factory.call_args.kwargs["args"][0] == 18767
+    first.is_alive.return_value = False
+    tray.open_window_clicked(tray._icon, None)
+    first.close.assert_called_once()
+    assert factory.call_count == 2
+    second.is_alive.return_value = False
+    tray.run()
+    second.join.assert_called_once_with(timeout=5)
+    second.close.assert_called_once()
+
+
 def test_desktop_preview_runs_real_http_under_tray_without_lan(monkeypatch):
     import windows_tray
     monkeypatch.setattr(sys, "argv", ["DeckBridge.exe", "--desktop-test"])

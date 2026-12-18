@@ -29,6 +29,8 @@ Use port 8765 for the companion window. For a custom LAN endpoint, pass the port
 
 ### Windows pairing test over USB
 
+The `Studio-Windows-Setup` branch artifact includes `preview.sha256` and a per-user setup with no registry entry, shortcuts, launch or login task. Verify the executable's SHA-256 before running it. Pick a **new, empty** installation directory. Start `DeckBridge.exe --desktop-test` from that directory, then choose **Abrir DeckBridge...** from the tray. Close the window with its title-bar button; reopen from the same menu. **Salir** stops the tray, closes the companion and removes the temporary pairing state. The test listener uses `127.0.0.1:18767` only. Actions, firewall changes, UDP and update checks are disabled. It does not replace a running agent or use its state. Remove only the isolated preview folder after exiting. This is not the public installer.
+
 Run `python -X utf8 server.py --loopback-test` in a Windows console. The agent listens only on `127.0.0.1:18765`, uses a fresh temporary pairing directory and skips firewall setup, UDP discovery, desktop menus and update checks. It rejects desktop actions. With USB port forwarding in place, start pairing on the phone, compare the displayed device and code, then enter `a` to approve or `r` to reject. Enter `q` to stop and discard test state.
 
 For normal LAN sessions, `DECKBRIDGE_SKIP_FIREWALL=1` skips firewall setup but does not restrict the listening address. The agent leaves existing block rules in place.

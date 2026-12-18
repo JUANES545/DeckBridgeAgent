@@ -13,6 +13,8 @@ if sys.platform != "win32":
     raise ImportError("windows_tray is Windows-only")
 
 import logging
+import multiprocessing
+import tempfile
 import threading
 from pathlib import Path
 from typing import Callable
@@ -21,6 +23,26 @@ import pystray
 from PIL import Image, ImageDraw
 
 _LOG = logging.getLogger("deckbridge.tray")
+
+
+def run_companion(port: int, channel) -> None:
+    """One WebView per process, on its main thread. EOF means the tray exited."""
+    import webview
+    window = webview.create_window("DeckBridge", url=f"http://127.0.0.1:{port}/ui",
+                                   width=700, height=440, min_size=(700, 440),
+                                   background_color="#0d1117")
+
+    def commands():
+        try:
+            while channel.recv() == "show":
+                window.restore()
+                window.show()
+        except EOFError:
+            window.destroy()
+
+    with tempfile.TemporaryDirectory(prefix="deckbridge-webview-") as folder:
+        threading.Thread(target=commands, daemon=True).start()
+        webview.start(gui="edgechromium", private_mode=True, storage_path=folder)
 
 
 def _tray_icon_image() -> Image.Image:
@@ -65,13 +87,13 @@ class WindowsTray:
 
     def __init__(self, port: int = 8765) -> None:
         self._port = port
-        self._url = f"http://127.0.0.1:{port}/ui"
         self._trigger_pairing: Callable[[], None] | None = None
         self._trigger_forget: Callable[[], None] | None = None
 
         self._status_text: str = "Iniciando..."
         self._ip_text: str = ""
-        self._window_thread: threading.Thread | None = None
+        self._window: multiprocessing.Process | None = None
+        self._channel = None
         self._update_version: str | None = None
         self._update_url: str = ""
         self._agent_version: str = ""
@@ -127,7 +149,10 @@ class WindowsTray:
     def run(self) -> None:
         """Block the calling thread running the pystray event loop."""
         _LOG.info("tray icon starting")
-        self._icon.run()
+        try:
+            self._icon.run()
+        finally:
+            self._close_window()
 
     # ------------------------------------------------------------------
     # Menu builder
@@ -165,53 +190,35 @@ class WindowsTray:
     # ------------------------------------------------------------------
 
     def open_window_clicked(self, icon: pystray.Icon, item: pystray.MenuItem) -> None:
-        if self._window_thread and self._window_thread.is_alive():
-            return  # window already open
-        self._window_thread = threading.Thread(
-            target=self._run_window, name="deckbridge-webview", daemon=True
-        )
-        self._window_thread.start()
-
-    def _run_window(self) -> None:
-        try:
-            import webview
-            win = webview.create_window(
-                "DeckBridge",
-                url=self._url,
-                width=700,
-                height=400,
-                resizable=False,
-                frameless=True,          # content fills 700×400 exactly — no title bar overhead
-                background_color="#0d1117",
-            )
-            webview.start()
-        except Exception as e:
-            _LOG.warning("webview failed (%s) — trying Edge app mode", e)
-            self._open_edge_app_window()
-
-    def _open_edge_app_window(self) -> None:
-        """Open DeckBridge UI in Edge --app mode (frameless, app-like window)."""
-        import subprocess
-        url = self._url
-        edge_paths = [
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-        ]
-        for edge in edge_paths:
+        if self._window and self._window.is_alive():
             try:
-                subprocess.Popen([
-                    edge,
-                    f"--app={url}",
-                    "--window-size=700,430",
-                    "--window-position=200,100",
-                ])
-                _LOG.info("opened Edge app window")
+                self._channel.send("show")
                 return
-            except FileNotFoundError:
-                continue
-        # Last resort: default browser
-        import webbrowser
-        webbrowser.open(url)
+            except OSError as exc:
+                _LOG.debug("Window closing: %s", exc)
+        self._close_window()
+        receiver, self._channel = multiprocessing.Pipe(duplex=False)
+        try:
+            child = multiprocessing.Process(target=run_companion, args=(self._port, receiver), daemon=True)
+            child.start()
+            self._window = child
+        except OSError as exc:
+            self._channel.close()
+            _LOG.error("Could not open companion: %s", exc)
+            icon.notify("No se pudo abrir la ventana de DeckBridge.")
+        finally:
+            receiver.close()
+
+    def _close_window(self):
+        child, self._window = self._window, None
+        if child is None:
+            return
+        self._channel.close()
+        child.join(timeout=5)
+        if child.is_alive():
+            child.terminate()
+            child.join()
+        child.close()
 
     def pair_clicked(self, icon: pystray.Icon, item: pystray.MenuItem) -> None:
         if self._trigger_pairing is not None:
