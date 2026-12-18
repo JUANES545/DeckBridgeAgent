@@ -542,24 +542,28 @@ fn claim_requires_local_approval_and_matches_device() {
         );
     }
 
-    #[test]
-    fn pairing_survives_only_in_selected_preview_folder() -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let open = || Legacy::open(crate::state::Owner::acquire(dir.path())?);
-        let mut db = open()?;
-        let s = db.create("test")?;
-        db.respond(s["pairing_code"].as_str().unwrap(), true)?;
-        let old = db.token.take();
-        drop(db);
-        let mut restored = open()?;
-        assert!(restored.paired() && restored.token == old);
-        assert!(!restored.media && !restored.shortcuts && !restored.audio);
-        restored.unpair()?;
-        drop(restored);
-        assert!(!open()?.paired());
-        Ok(())
-    }
     db.respond(code, true).unwrap();
     assert!(db.token.is_some());
     assert!(db.respond(code, true).is_err());
+}
+
+#[test]
+fn pairing_survives_only_in_selected_preview_folder() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let open = || Legacy::open(crate::state::Owner::acquire(dir.path())?);
+    let mut db = open()?;
+    let s = db.create("test")?;
+    db.respond(s["pairing_code"].as_str().unwrap(), true)?;
+    db.media = true;
+    db.shortcuts = true;
+    db.audio = true;
+    let old = db.token.take();
+    drop(db);
+    let mut restored = open()?;
+    assert!(restored.paired() && restored.token == old);
+    assert!(!restored.media && !restored.shortcuts && !restored.audio);
+    restored.unpair()?;
+    drop(restored);
+    assert!(!open()?.paired());
+    Ok(())
 }
