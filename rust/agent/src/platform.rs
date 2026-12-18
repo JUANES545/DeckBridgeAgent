@@ -3,7 +3,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
-    io::Read,
+    io::{Read, Write},
     net::{SocketAddr, TcpStream},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -135,7 +135,17 @@ fn obs_authenticated(config: &Value, scene: Option<&str>, password: String) -> R
     )
 }
 
-pub fn native_audio(level: Option<u8>) -> Result<Value> {
+pub fn native_audio(action: &Value) -> Result<Value> {
+    let level = match action["type"].as_str() {
+        Some("volume_set") => Some(
+            action["volume"]
+                .as_u64()
+                .filter(|v| *v <= 100)
+                .context("volume")? as u8,
+        ),
+        Some("status" | "mixer_set") => None,
+        _ => bail!("unsupported operation"),
+    };
     #[cfg(windows)]
     {
         use windows::Win32::{
@@ -149,6 +159,9 @@ pub fn native_audio(level: Option<u8>) -> Result<Value> {
                 let devices: IMMDeviceEnumerator =
                     CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
                 let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+                if action["type"] == "mixer_set" || action["mixer"] == true {
+                    return windows_sensors::sessions(&device, action);
+                }
                 let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
                 if let Some(n) = level {
                     volume.SetMasterVolumeLevelScalar(n as f32 / 100.0, std::ptr::null())?;
@@ -163,6 +176,7 @@ pub fn native_audio(level: Option<u8>) -> Result<Value> {
     }
     #[cfg(target_os = "macos")]
     {
+        ensure!(action["type"] != "mixer_set", "Windows only");
         let mut cmd = Command::new("/usr/bin/osascript");
         if let Some(n) = level {
             cmd.arg("-e").arg(format!("set volume output volume {n}"));
@@ -189,7 +203,18 @@ pub fn native_audio(level: Option<u8>) -> Result<Value> {
     }
 }
 
-fn audio(level: Option<u8>) -> Result<Value> {
+#[cfg(windows)]
+mod windows_sensors;
+
+pub fn sensor(action: &Value) -> Result<Value> {
+    #[cfg(windows)]
+    if action["type"] == "status" && action["playback"] == true {
+        return windows_sensors::playback();
+    }
+    native_audio(action)
+}
+
+fn audio(action: &Value) -> Result<Value> {
     let mut exe = std::env::current_exe()?;
     exe.set_file_name(if cfg!(windows) {
         "deck-audio.exe"
@@ -197,24 +222,35 @@ fn audio(level: Option<u8>) -> Result<Value> {
         "deck-audio"
     });
     let mut cmd = Command::new(exe);
-    if let Some(n) = level {
-        cmd.arg(n.to_string());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000);
     }
     let mut child = cmd
+        .env_remove("DECKBRIDGE_OBS_PASSWORD")
         .stdout(Stdio::piped())
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()?;
+    let mut input = child.stdin.take().context("audio input")?;
+    let bytes = serde_json::to_vec(action)?;
+    let writer = thread::spawn(move || input.write_all(&bytes));
+    let mut output = child.stdout.take().context("audio pipe")?;
+    let reader = thread::spawn(move || {
+        let mut raw = Vec::new();
+        (&mut output).take(65536).read_to_end(&mut raw)?;
+        Ok::<_, std::io::Error>(raw)
+    });
     for _ in 0..100 {
         if let Some(exit) = child.try_wait()? {
             ensure!(exit.success(), "audio unavailable");
-            let mut raw = Vec::new();
-            child
-                .stdout
-                .take()
-                .context("audio pipe")?
-                .take(1024)
-                .read_to_end(&mut raw)?;
+            writer
+                .join()
+                .map_err(|_| anyhow::anyhow!("sensor input"))??;
+            let raw = reader
+                .join()
+                .map_err(|_| anyhow::anyhow!("sensor output"))??;
             return deck_core::parse(&raw);
         }
         thread::sleep(Duration::from_millis(20));
@@ -237,12 +273,12 @@ pub fn status(policy: &Value) -> Value {
     if !apps.is_empty() {
         caps.push("app_launch");
     }
-    let audio = if policy["audio"] == true {
-        audio(None).ok()
+    let levels = if policy["audio"] == true {
+        audio(&json!({"type":"status"})).ok()
     } else {
         None
     };
-    if audio.is_some() {
+    if levels.is_some() {
         caps.push("volume_set");
     }
     let obs=policy.get("obs").map(|config|obs(config,None).unwrap_or_else(|_|json!({"connected":false,"scene":null,"scenes":[],"recording":null,"streaming":null})));
@@ -252,9 +288,50 @@ pub fn status(policy: &Value) -> Value {
     {
         caps.push("obs_scene");
     }
-    let audio = audio.unwrap_or(Value::Null);
+    let levels = levels.unwrap_or(Value::Null);
+    let channels = if cfg!(windows) && policy["mixer"] == true {
+        audio(&json!({"type":"status","mixer":true})).unwrap_or_else(|_| json!([]))
+    } else {
+        json!([])
+    };
+    if channels.as_array().is_some_and(|v| !v.is_empty()) {
+        caps.push("mixer_set");
+    }
+    let playback = if cfg!(windows) && policy["audio"] == true {
+        audio(&json!({"type":"status","playback":true})).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    };
+    if playback.is_string() {
+        caps.push("playback");
+    }
+    let active = if policy["active_app"] == true {
+        caps.push("active_app");
+        foreground().ok()
+    } else {
+        None
+    };
     json!({"agent_os":if cfg!(windows){"windows"}else{"darwin"},"capabilities":caps,"apps":apps,"obs":obs,
-        "volume":audio["volume"],"muted":audio["muted"],"active_app":null,"playback":null,"obs_hotkeys":[],"mixer":[]})
+        "volume":levels["volume"],"muted":levels["muted"],"active_app":active,"playback":playback,"obs_hotkeys":[],"mixer":channels})
+}
+
+fn foreground() -> Result<String> {
+    #[cfg(windows)]
+    {
+        windows_sensors::foreground()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_app_kit::NSWorkspace;
+        let app = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .context("no app")?;
+        Ok(app.bundleIdentifier().context("no ID")?.to_string())
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        bail!("unsupported OS")
+    }
 }
 
 pub fn dispatch(policy: &Value, action: &Value) -> Result<(), (u16, &'static str)> {
@@ -294,7 +371,7 @@ pub fn dispatch(policy: &Value, action: &Value) -> Result<(), (u16, &'static str
                 .as_u64()
                 .filter(|n| *n <= 100)
                 .ok_or((400, "invalid_action"))?;
-            let actual = audio(Some(n as u8)).map_err(|_| failed)?;
+            let actual = audio(action).map_err(|_| failed)?;
             if actual["volume"]
                 .as_u64()
                 .is_some_and(|v| v.abs_diff(n) <= 1)
@@ -303,6 +380,19 @@ pub fn dispatch(policy: &Value, action: &Value) -> Result<(), (u16, &'static str
             } else {
                 Err(failed)
             }
+        }
+        Some("mixer_set") if cfg!(windows) && policy["mixer"] == true => {
+            let fields = action.as_object().ok_or(denied)?;
+            if fields.len() != 3
+                || !action["id"]
+                    .as_str()
+                    .is_some_and(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+                || !(action["volume"].as_u64().is_some_and(|n| n <= 100)
+                    || action["muted"].is_boolean())
+            {
+                return Err((400, "invalid_action"));
+            }
+            audio(action).map(|_| ()).map_err(|_| failed)
         }
         Some("obs_scene") if exact("scene") => {
             let scene = action["scene"].as_str().ok_or(denied)?;

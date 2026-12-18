@@ -1,10 +1,9 @@
-use anyhow::{Result, ensure};
+use anyhow::Result;
+use std::io::Read;
 fn main() -> Result<()> {
-    let level = std::env::args()
-        .nth(1)
-        .map(|v| v.parse::<u8>())
-        .transpose()?;
-    ensure!(level.is_none_or(|v| v <= 100), "volume range");
-    println!("{}", deck_agent::platform::native_audio(level)?);
+    let mut raw = Vec::new();
+    std::io::stdin().take(1024).read_to_end(&mut raw)?;
+    let command = deck_core::parse(&raw)?;
+    println!("{}", deck_agent::platform::sensor(&command)?);
     Ok(())
 }
