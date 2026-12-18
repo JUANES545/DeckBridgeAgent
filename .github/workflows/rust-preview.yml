@@ -1,0 +1,43 @@
+name: Native preview
+on:
+  push:
+    branches: [feature/rust-migration]
+  pull_request:
+    paths: ['rust/**', 'Cargo.*', '.github/workflows/rust-preview.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Check target and formatting
+        shell: bash
+        run: |
+          rustc -vV | grep -E 'host: (x86_64-pc-windows-msvc|aarch64-apple-darwin)'
+          cargo fmt --all --check
+      - name: Differential profile checks
+        run: |
+          python -m pip install pillow
+          cargo build --locked -p deck-core
+          python rust/oracle.py
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --locked

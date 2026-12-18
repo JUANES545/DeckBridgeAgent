@@ -1,0 +1,22 @@
+[workspace]
+members = ["rust/core", "rust/desktop", "rust/agent"]
+resolver = "2"
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+version = "0.1.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+tempfile = "3"
+deck-core = { path = "rust/core" }
+deck-agent = { path = "rust/agent" }
+
+[profile.release]
+strip = true
