@@ -62,12 +62,15 @@ fn target(app: &Value) -> Result<PathBuf> {
 }
 
 fn obs(config: &Value, scene: Option<&str>) -> Result<Value> {
+    obs_authenticated(config, scene, std::env::var("DECKBRIDGE_OBS_PASSWORD")?)
+}
+
+fn obs_authenticated(config: &Value, scene: Option<&str>, password: String) -> Result<Value> {
     let allowed = config["scenes"].as_array().context("scenes")?;
     ensure!(
         scene.is_none_or(|s| allowed.iter().any(|x| x == s)),
         "scene not allowed"
     );
-    let password = std::env::var("DECKBRIDGE_OBS_PASSWORD")?;
     ensure!(!password.is_empty(), "OBS credentials missing");
     let port = u16::try_from(
         config
@@ -315,4 +318,41 @@ pub fn dispatch(policy: &Value, action: &Value) -> Result<(), (u16, &'static str
         }
         _ => Err(denied),
     }
+}
+
+#[test]
+fn obs_fixture_only_reads_permitted_state() -> Result<()> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let config = json!({"port":listener.local_addr()?.port(),"scenes":["Allowed"]});
+    let fixture = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut ws = tungstenite::accept(stream).unwrap();
+        ws.send(tungstenite::Message::text(
+            json!({"op":0,"d":{"authentication":{"salt":"s","challenge":"c"}}}).to_string(),
+        ))
+        .unwrap();
+        let intro: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(intro["op"], 1);
+        assert!(intro["d"]["authentication"].is_string());
+        ws.send(tungstenite::Message::text(r#"{"op":2,"d":{}}"#))
+            .unwrap();
+        for name in ["GetSceneList", "GetRecordStatus", "GetStreamStatus"] {
+            let req: Value = serde_json::from_str(ws.read().unwrap().to_text().unwrap()).unwrap();
+            assert_eq!(req["d"]["requestType"], name);
+            let payload = if name == "GetSceneList" {
+                json!({"scenes":[{"sceneName":"Allowed"},{"sceneName":"Private"}],"currentProgramSceneName":"Private"})
+            } else {
+                json!({"outputActive":false})
+            };
+            let msg = json!({"op":7,"d":{"requestId":req["d"]["requestId"],"requestStatus":{"result":true},"responseData":payload}});
+            ws.send(tungstenite::Message::text(msg.to_string()))
+                .unwrap();
+        }
+    });
+    assert!(obs_authenticated(&config, Some("Private"), "fixture".into()).is_err());
+    let result = obs_authenticated(&config, None, "fixture".into())?;
+    fixture.join().unwrap();
+    assert_eq!(result["scenes"], json!(["Allowed"]));
+    assert!(result["scene"].is_null());
+    Ok(())
 }
