@@ -5,7 +5,6 @@ import json
 import os
 import socket
 import subprocess
-import time
 from oracle import ROOT
 
 binary = ROOT / "target/debug" / ("legacy-probe.exe" if os.name == "nt" else "legacy-probe")

@@ -17,7 +17,7 @@ pub fn artwork(raw: &[u8]) -> Result<Image> {
     let mut pixels = SharedPixelBuffer::<slint::Rgba8Pixel>::new(frame.width, frame.height);
     for (src, dst) in data
         .chunks_exact(frame.color_type.samples())
-        .zip(pixels.make_mut_bytes().chunks_exact_mut(4))
+        .zip(pixels.make_mut_bytes().as_chunks_mut::<4>().0)
     {
         let color = match src {
             [g] => [*g, *g, *g, 255],
@@ -43,7 +43,13 @@ fn qr(uri: &str) -> Result<Image> {
     let code = qrcode::QrCode::new(uri.as_bytes())?;
     let side = code.width() + 8;
     let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(side as u32, side as u32);
-    for (i, p) in buf.make_mut_bytes().chunks_exact_mut(3).enumerate() {
+    for (i, p) in buf
+        .make_mut_bytes()
+        .as_chunks_mut::<3>()
+        .0
+        .iter_mut()
+        .enumerate()
+    {
         let (x, y) = (i % side, i / side);
         let black = (4..side - 4).contains(&x)
             && (4..side - 4).contains(&y)
