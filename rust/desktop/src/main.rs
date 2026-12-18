@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 slint::slint! {
     import { Button, LineEdit, TextEdit, AboutSlint } from "std-widgets.slint";
-    export component Studio extends Window {
+    export component Studio inherits Window {
         title: "DeckBridge · Rust Preview";
         min-width: 760px; min-height: 530px;
         preferred-width: 920px; preferred-height: 640px;

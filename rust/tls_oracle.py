@@ -11,6 +11,8 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
+import statistics
 import uuid
 from urllib.parse import parse_qs, urlparse
 
@@ -98,6 +100,35 @@ def exercise(folder):
     print("TLS pin, one-use pairing, config consent, ETag, concurrent replay and SQLite interchange passed")
 
 
+def soak(folder):
+    started = time.monotonic()
+    durations = []
+    previous = None
+    for cycle in range(13):
+        with session(folder) as (call, cmd, fingerprint):
+            if cycle == 0:
+                pin = fingerprint
+                token = call("pair", cmd("invite"))["token"]
+            assert fingerprint == pin
+            if previous:
+                assert call("action", previous, token)["ok"]
+                assert call("action", {**previous, "action": {}}, token, 409)["error"] == "id_conflict"
+            until = started + 1801 * (cycle + 1) / 13
+            while time.monotonic() < until:
+                begin = time.monotonic()
+                assert call("status", token=token)["host_id"] == pin
+                durations.append(1000 * (time.monotonic()-begin))
+                previous = {"id": str(uuid.uuid4()), "action": {"type": "test_echo"}}
+                for _ in range(2):
+                    assert call("action", previous, token)["id"] == previous["id"]
+                time.sleep(.7)
+        with contextlib.closing(sqlite3.connect(folder / "studio.sqlite3")) as db:
+            assert db.execute("SELECT count(*) FROM receipts WHERE status=200").fetchone()[0] == len(durations)
+        print("cycle", cycle, "total receipts", len(durations), flush=True)
+    print("seconds", time.monotonic()-started, "status ms p50/p95", statistics.median(durations),
+          statistics.quantiles(durations, n=100)[94])
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(directory))
+        (soak if "--soak" in sys.argv else exercise)(Path(directory))
