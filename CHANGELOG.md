@@ -4,6 +4,19 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.1] - 2026-12-18
+
+### Pairing
+- Studio now checks that it can listen on the selected address before saving a new identity. Entering the phone's IP by mistake no longer locks the computer to that address.
+- Cancel an unused QR invitation or generate a new one after it expires. The desktop window explains where to scan it in Android and how to check the certificate fingerprint and device clocks.
+
+### Windows stability
+- Studio now reads media playback and audio levels in a separate process. If a native sensor stops responding, HTTPS stays available and Studio reports unavailable readings instead of guessing.
+- The sensor process exits after a minute without requests and starts again on demand. Existing Studio pairings and action receipts carry over from 2.0.0.
+
+### Compatibility
+- Studio still uses protocol v1. Update [DeckBridge for Android](https://github.com/JUANES545/DeckBridge/releases/latest) for the shorter HTTPS retry interval. The phone controls retry timing.
+
 ## [2.0.0] - 2026-12-17
 
 ### Compatibility

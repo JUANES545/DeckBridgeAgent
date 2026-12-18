@@ -2,7 +2,7 @@ name: Desktop CI and release
 
 on:
   push:
-    branches: ['feature/**', master]
+    branches: ['feature/**', develop, main, master]
     tags:
       - 'v*'
   pull_request:
