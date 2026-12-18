@@ -48,6 +48,9 @@ pub struct Legacy {
     bridge: Option<tokio::sync::watch::Sender<Option<SocketAddr>>>,
     pub bridge_status: &'static str,
     pub last_result: Option<u16>,
+    pairing_port: Option<u16>,
+    last_contact: Option<Instant>,
+    recent: Vec<Value>,
 }
 impl Legacy {
     pub fn open(owner: crate::state::Owner) -> Result<Self> {
@@ -86,12 +89,16 @@ impl Legacy {
         *self = Self {
             state: self.state.take(),
             bridge: self.bridge.take(),
+            pairing_port: self.pairing_port,
             ..Self::default()
         };
         Ok(())
     }
     pub fn paired(&self) -> bool {
         self.token.is_some()
+    }
+    pub fn port(&self) -> u16 {
+        self.pairing_port.unwrap_or(8765)
     }
     pub fn bridge_active(&self) -> bool {
         self.bridge
@@ -139,7 +146,8 @@ impl Legacy {
     pub fn qr(&mut self) -> Result<String> {
         let session = self.create(QR)?;
         Ok(format!(
-            "deckbridge://pair?h=127.0.0.1&p=8765&v=1&sid={}",
+            "deckbridge://pair?h=127.0.0.1&p={}&v=1&sid={}",
+            self.port(),
             session["session_id"].as_str().unwrap()
         ))
     }
@@ -231,6 +239,8 @@ impl Legacy {
         self.token = Some(token);
         self.stop_bridge();
         self.last_result = None;
+        self.last_contact = None;
+        self.recent.clear();
         for other in self.sessions.values_mut() {
             if other.body["status"] == PENDING {
                 other.body["status"] = "superseded".into();
@@ -257,10 +267,12 @@ impl Legacy {
         let token = headers
             .get("X-DeckBridge-Pair-Token")
             .and_then(|h| h.to_str().ok());
-        let valid = token
-            .zip(self.token.as_ref())
-            .is_some_and(|(a, b)| bool::from(a.as_bytes().ct_eq(b.as_bytes())));
+        let valid = headers.get_all("X-DeckBridge-Pair-Token").iter().count() == 1
+            && token
+                .zip(self.token.as_ref())
+                .is_some_and(|(a, b)| bool::from(a.as_bytes().ct_eq(b.as_bytes())));
         let err = crate::state::error;
+        let discovery = self.pairing_port.is_none();
         if method == Method::GET {
             if path == "/v1/pairing/host/status" {
                 return (
@@ -269,19 +281,43 @@ impl Legacy {
                 );
             }
             if path == "/health" {
+                if valid {
+                    self.last_contact = Some(Instant::now());
+                }
                 let mut p = json!({"agent_state":label,"paired":paired,"action_requires_pair_token":paired});
                 if token.is_some() {
                     p["pair_token_valid"] = valid.into();
                 }
                 return (
                     200,
-                    json!({"ok":true,"agent_os":os(),"pairing":p,"lan_discovery":{"listening":true}}),
+                    json!({"ok":true,"agent_os":os(),"pairing":p,"lan_discovery":{"listening":discovery}}),
                 );
             }
             if path == "/api/status" {
+                let elapsed = self.last_contact.map(|t| t.elapsed().as_secs());
+                let status = match (paired, pending) {
+                    (true, _) if elapsed.is_some_and(|s| s < 45) => "connected",
+                    (true, _) => "paired",
+                    (_, true) => "waiting_for_pairing",
+                    _ => "idle",
+                };
+                let age = elapsed.map(|s| {
+                    if s < 60 {
+                        format!("hace {s} s")
+                    } else {
+                        format!("hace {} m", s / 60)
+                    }
+                });
+                let name = self
+                    .paired
+                    .as_ref()
+                    .and_then(|v| v["mobile_display_name"].as_str());
                 return (
                     200,
-                    json!({"state":label,"lan_ip":"127.0.0.1","port":8765,"udp_ok":true,"last_actions":[],"version":crate::studio::VERSION}),
+                    json!({"state":status,"device_name":name,"lan_ip":"127.0.0.1","port":self.port(),
+                        "udp_ok":discovery,"last_actions":self.recent,"last_action_ago":age,
+                        "accessibility_ok":crate::input::allowed(),"version":crate::studio::VERSION,
+                        "update":{"update_available":null,"latest_version":null,"download_url":null}}),
                 );
             }
             if let Some(id) = path.strip_prefix("/v1/pairing/sessions/") {
@@ -292,6 +328,15 @@ impl Legacy {
             }
         }
         if method == Method::POST {
+            if matches!(
+                path,
+                "/api/pair"
+                    | "/api/forget"
+                    | "/v1/pairing/host/respond"
+                    | "/v1/pairing/host/unpair"
+            ) {
+                return err(403, "local_operator_required");
+            }
             let device = data["mobile_device_id"].as_str().unwrap_or("").trim();
             let display: String = data["mobile_display_name"]
                 .as_str()
@@ -358,18 +403,38 @@ impl Legacy {
                 if !valid {
                     return err(401, "pair_token_required");
                 }
-                if crate::studio::echo(data).is_ok() {
-                    return (200, json!({"ok":true}));
+                self.last_contact = Some(Instant::now());
+                if self.pairing_port.is_some() {
+                    return err(403, "actions_disabled");
                 }
-                if self.state.is_some() {
+                let result = if crate::studio::echo(data).is_ok() {
+                    (200, json!({"ok":true}))
+                } else if self.state.is_some() {
                     let policy =
                         json!({"media":self.media,"shortcuts":self.shortcuts,"audio":self.audio});
-                    return match crate::platform::dispatch(&policy, data) {
+                    match crate::platform::dispatch(&policy, data) {
                         Ok(()) => (200, json!({"ok":true})),
                         Err((code, message)) => err(code, message),
-                    };
-                }
-                return err(403, "actions_disabled");
+                    }
+                } else {
+                    err(403, "actions_disabled")
+                };
+                self.last_result = Some(result.0);
+                let (h, m, s) = time::OffsetDateTime::now_utc().to_hms();
+                let kind = match data["type"].as_str() {
+                    Some(
+                        t @ ("test_echo"
+                        | "key"
+                        | "combo"
+                        | "media"
+                        | "audio_output_select"
+                        | "volume_set"),
+                    ) => t,
+                    _ => "other",
+                };
+                self.recent.insert(0,json!({"time":format!("{h:02}:{m:02}:{s:02}"),"type":kind,"detail":"","ok":result.0==200}));
+                self.recent.truncate(10);
+                return result;
             }
         }
         err(404, "not_found")
@@ -378,9 +443,23 @@ impl Legacy {
 pub type Shared = Arc<Mutex<Legacy>>;
 pub async fn run_local(
     folder: &std::path::Path,
+    pairing_only: bool,
     ready: impl FnOnce(Shared),
     stop: tokio::sync::oneshot::Receiver<()>,
 ) -> Result<()> {
+    if pairing_only {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:18767").await?;
+        let state = Arc::new(Mutex::new(Legacy {
+            pairing_port: Some(18767),
+            ..Default::default()
+        }));
+        ready(state.clone());
+        tokio::select! {
+            result=axum::serve(tcp,router(state))=>result?,
+            _=stop=>{}
+        }
+        return Ok(());
+    }
     let tcp = tokio::net::TcpListener::bind("127.0.0.1:8765").await?;
     let udp = UdpSocket::bind("127.0.0.1:8766").await?;
     let state = Arc::new(Mutex::new(Legacy::open(crate::state::Owner::acquire(
@@ -418,7 +497,10 @@ async fn request(
             }
         }
     };
-    let (code, response) = s.lock().unwrap().route(uri.path(), method, &headers, &data);
+    let (code, response) =
+        s.lock()
+            .unwrap()
+            .route(uri.path().trim_end_matches('/'), method, &headers, &data);
     (StatusCode::from_u16(code).unwrap(), axum::Json(response)).into_response()
 }
 pub fn router(state: Shared) -> Router {
@@ -438,41 +520,69 @@ pub async fn discover(socket: UdpSocket, port: u16) -> Result<()> {
         }
     }
 }
-pub async fn serve() -> Result<()> {
-    let tcp = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 8765))).await?;
-    let udp = UdpSocket::bind("127.0.0.1:8766").await?;
+pub async fn serve(pairing_only: bool) -> Result<()> {
+    let db = Legacy {
+        pairing_port: pairing_only.then_some(18765),
+        ..Default::default()
+    };
+    let tcp = tokio::net::TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], db.port()))).await?;
+    let udp = if pairing_only {
+        None
+    } else {
+        Some(UdpSocket::bind("127.0.0.1:8766").await?)
+    };
     println!("ready");
     std::io::Write::flush(&mut std::io::stdout())?;
-    let state = Shared::default();
+    let state = Arc::new(Mutex::new(db));
     let db = state.clone();
     let console = tokio::task::spawn_blocking(move || {
         for line in std::io::stdin().lines() {
             let Ok(line) = line else { break };
-            if line == "quit" {
+            let line = line.trim();
+            if matches!(line, "quit" | "q") {
                 break;
             }
             let mut db = db.lock().unwrap();
-            if line == "unpair" {
-                *db = Legacy::default();
+            if matches!(line, "unpair" | "u") {
+                db.unpair()?;
+                println!("ok");
+                continue;
+            }
+            if matches!(line, "s" | "status") {
+                println!(
+                    "{}",
+                    db.route("/api/status", Method::GET, &HeaderMap::new(), &json!({}))
+                        .1
+                );
                 continue;
             }
             if let Some((op, code)) = line.split_once(' ')
-                && matches!(op, "approve" | "reject")
-                && db.respond(code, op == "approve").is_ok()
+                && matches!(op, "approve" | "reject" | "a" | "r")
+                && db.respond(code, matches!(op, "approve" | "a")).is_ok()
             {
                 println!("ok");
             } else {
-                eprintln!("Use approve CODE, reject CODE, unpair or quit");
+                eprintln!("Use s, a CODE, r CODE, u or q");
             }
         }
+        Ok::<_, anyhow::Error>(())
     });
     tokio::select! {
         result=axum::serve(tcp,router(state))=>result?,
-        result=discover(udp,8765)=>result?,
-        result=console=>result?,
+        result=async {discover(udp.unwrap(),8765).await}, if !pairing_only=>result?,
+        result=console=>result??,
     }
     Ok(())
 }
+
+#[derive(Debug)]
+struct PairingRejected;
+impl std::fmt::Display for PairingRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Android rejected pairing")
+    }
+}
+impl std::error::Error for PairingRejected {}
 
 async fn exchange(address: SocketAddr, token: &str, path: &str, body: String) -> Result<Value> {
     use http_body_util::{BodyExt, Full, Limited};
@@ -497,6 +607,12 @@ async fn exchange(address: SocketAddr, token: &str, path: &str, body: String) ->
         let request = request.body(Full::new(Bytes::from(body)))?;
         let transfer = async move {
             let response = sender.send_request(request).await?;
+            if matches!(
+                response.status(),
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+            ) {
+                return Err(PairingRejected.into());
+            }
             ensure!(
                 response.status() == StatusCode::OK,
                 "bridge rejected request"
@@ -537,8 +653,13 @@ async fn bridge_loop(
                     biased;
                     changed=control.changed()=>{changed?; break;}
                     result=bridge_session(&state,address,&token,&mut backoff)=>{
-                        if result.is_ok() {break;}
+                        let Err(error)=result else {break};
                         let mut db=state.lock().unwrap();
+                        if error.is::<PairingRejected>() && db.bridge_active() {
+                            db.stop_bridge();
+                            db.bridge_status="Vínculo rechazado · Comprueba el teléfono";
+                            break;
+                        }
                         if db.bridge_active() {db.bridge_status="Sin conexión · Reintentando";}
                     }
                 }
@@ -562,9 +683,12 @@ async fn bridge_session(
 ) -> Result<()> {
     let health = exchange(address, token, "/health", String::new()).await?;
     ensure!(
-        health["device"] == "android" && health["bridge_port"] == 8767 && health["paired"] == true,
+        health["device"] == "android" && health["bridge_port"] == 8767,
         "paired Android required"
     );
+    if health["paired"] != true {
+        return Err(PairingRejected.into());
+    }
     let mut last = None;
     let mut refresh = tokio::time::interval(Duration::from_secs(5));
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -616,11 +740,81 @@ async fn bridge_session(
                 db.bridge_active() && db.token.as_deref() == Some(token),
                 "bridge stopped"
             );
-            let (code, _) = db.route("/action", Method::POST, &headers, action);
-            db.last_result = Some(code);
+            db.route("/action", Method::POST, &headers, action);
             break;
         }
     }
+}
+
+#[tokio::test]
+async fn rejected_bridge_stops_until_local_consent() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let address = listener.local_addr()?;
+    let app = Router::new().fallback(any(|uri: Uri| async move {
+        if uri.path() == "/health" {
+            axum::Json(json!({"ok":true,"device":"android","bridge_port":8767,"paired":true}))
+                .into_response()
+        } else {
+            StatusCode::UNAUTHORIZED.into_response()
+        }
+    }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let (tx, rx) = tokio::sync::watch::channel(Some(address));
+    let state = Arc::new(Mutex::new(Legacy {
+        token: Some(uuid::Uuid::new_v4().to_string()),
+        bridge: Some(tx),
+        ..Default::default()
+    }));
+    let worker = tokio::spawn(bridge_loop(state.clone(), rx));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while state.lock().unwrap().bridge_active() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert!(state.lock().unwrap().paired());
+    worker.abort();
+    server.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn desktop_test_releases_its_only_listener_and_never_enables_actions() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for _ in 0..2 {
+        let (stop, exit) = tokio::sync::oneshot::channel();
+        run_local(
+            dir.path(),
+            true,
+            |shared| {
+                let mut db = shared.lock().unwrap();
+                assert!(db.qr().unwrap().contains("&p=18767&"));
+                let session = db.create("fixture").unwrap();
+                db.respond(session["pairing_code"].as_str().unwrap(), true)
+                    .unwrap();
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    "X-DeckBridge-Pair-Token",
+                    db.token.as_ref().unwrap().parse().unwrap(),
+                );
+                assert_eq!(
+                    db.route(
+                        "/action",
+                        Method::POST,
+                        &headers,
+                        &json!({"type":"test_echo"})
+                    )
+                    .0,
+                    403
+                );
+                stop.send(()).unwrap();
+            },
+            exit,
+        )
+        .await?;
+    }
+    assert!(dir.path().read_dir()?.next().is_none());
+    Ok(())
 }
 
 #[tokio::test]

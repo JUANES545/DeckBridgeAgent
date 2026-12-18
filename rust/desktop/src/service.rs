@@ -114,6 +114,7 @@ fn versions() -> String {
     )
 }
 pub struct Runtime {
+    pub used: Rc<std::cell::Cell<bool>>,
     timer: Option<slint::Timer>,
     pub tray: Rc<RefCell<Option<TrayIcon>>>,
     running: Rc<RefCell<Option<Running>>>,
@@ -133,7 +134,7 @@ impl Drop for Runtime {
         }
     }
 }
-fn start_tray() -> Result<TrayIcon> {
+pub(crate) fn start_tray() -> Result<TrayIcon> {
     let menu = Menu::new();
     for (id, label) in [
         ("open", "Abrir DeckBridge"),
@@ -176,8 +177,11 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
         "Sin conexión. Elige una IPv4 privada de este equipo. El estado es temporal.".into(),
     );
     let path = RefCell::new(std::mem::take(&mut path));
+    let used = Rc::new(std::cell::Cell::new(false));
+    let interacted = used.clone();
     ui.on_service(move |cmd|{
         let Some(ui)=weak.upgrade()else{return};
+        interacted.set(true);
         let result=(||->Result<()>{
             if cmd=="updates"{
                 if !ui.get_checking(){
@@ -200,7 +204,8 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
             }
             if cmd=="legacy"{
                 ensure!(!busy.get()&&!ui.get_online(),"Detén el servidor actual");
-                if !ask("¿Activar HTTP 8765 y UDP 8766 solo en 127.0.0.1? El modo clásico no cifra la conexión."){return Ok(());}
+                let pairing_only=ui.get_pairing_only();
+                if !pairing_only && !ask("¿Activar HTTP 8765 y UDP 8766 solo en 127.0.0.1? El modo clásico no cifra la conexión."){return Ok(());}
                 let (signal,exit)=tokio::sync::oneshot::channel();
                 *stop.borrow_mut()=Some(signal);
                 busy.set(true);
@@ -208,7 +213,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 let path=path.borrow().clone();
                 *task.borrow_mut()=Some(std::thread::spawn(move||{
                     let result=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
-                        .map_err(anyhow::Error::from).and_then(|rt|rt.block_on(deck_agent::legacy::run_local(&path,|db|{let _=tx.send(Event::Local(db));},exit)));
+                        .map_err(anyhow::Error::from).and_then(|rt|rt.block_on(deck_agent::legacy::run_local(&path,pairing_only,|db|{let _=tx.send(Event::Local(db));},exit)));
                     let _=tx.send(if result.is_ok(){Event::Stopped}else{Event::Failed});
                 }));
                 return Ok(());
@@ -248,6 +253,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 }
                 return Ok(());
             }
+            ensure!(!ui.get_pairing_only(),"Solo vinculación local");
             if cmd=="toggle"&&!ui.get_online()&&!ask("¿Activar HTTPS en la dirección indicada, puerto 8768? No se modificarán las reglas de red."){return Ok(());}
             let mut live=live.borrow_mut();
             if cmd=="toggle"{
@@ -402,7 +408,8 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 ui.set_recent(format!("{} {latest}",db.bridge_status).into());
                 if !db.has_qr(){ui.set_inviting(false);ui.set_qr(Image::default());}
                 let (name,code)=request.unwrap_or_default();
-                ui.set_status(if db.paired(){"Vinculado · 127.0.0.1:8765"}else{"Sin vincular · 127.0.0.1:8765"}.into());
+                let label=if db.paired(){"Vinculado"}else{"Sin vincular"};
+                ui.set_status(format!("{label} · 127.0.0.1:{}",db.port()).into());
                 ui.set_incoming(if code.is_empty(){"Esperando solicitud local".into()}else{format!("Comprueba el código de {name}: {code}").into()});
                 *displayed.borrow_mut()=code;
             }
@@ -469,6 +476,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
         },
     );
     Ok(Runtime {
+        used,
         timer: Some(timer),
         tray,
         running: owner,

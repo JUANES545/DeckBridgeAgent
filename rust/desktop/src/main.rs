@@ -8,6 +8,8 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::rc::Rc;
 mod service;
+#[cfg(windows)]
+mod tray;
 
 slint::slint! {
     import { Button, LineEdit, TextEdit, AboutSlint } from "std-widgets.slint";
@@ -32,6 +34,7 @@ slint::slint! {
         in-out property <string> address: "127.0.0.1";
         in property <bool> online;
         in property <bool> legacy;
+        in property <bool> pairing-only;
         in property <bool> mac;
         in property <bool> bridging;
         in-out property <string> peer: "127.0.0.1";
@@ -70,20 +73,20 @@ slint::slint! {
                 Text { text:root.legacy ? "Clásico · Solo loopback · Sin cifrado" : "Studio HTTPS · Permisos locales por sesión"; font-size:18px; }
                 HorizontalLayout {
                     LineEdit { text <=> root.address; enabled: !root.online; accessible-label:"IPv4 local"; }
-                    Button { text:root.online ? "Detener" : "Activar HTTPS"; clicked => {root.service("toggle");} }
-                    if !root.online: Button {text:"Clásico local"; clicked => {root.service("legacy");}}
-                    if !root.online: Button {text:"Estado…"; clicked => {root.service("folder");}}
+                    Button { text:root.online ? "Detener" : root.pairing-only ? "Iniciar prueba local" : "Activar HTTPS"; clicked => {root.service(root.pairing-only && !root.online ? "legacy" : "toggle");} }
+                    if !root.online && !root.pairing-only: Button {text:"Clásico local"; clicked => {root.service("legacy");}}
+                    if !root.online && !root.pairing-only: Button {text:"Estado…"; clicked => {root.service("folder");}}
                     Button { text:root.inviting ? "Cancelar QR" : "Vincular"; enabled: root.online && !root.paired; clicked => {root.service("pair");} }
                     Button { text:"Olvidar"; enabled:root.paired; clicked => {root.service("forget");} }
                 }
                 Text {text:root.status; wrap:word-wrap;}
                 Text {text:root.fingerprint; wrap:char-wrap;}
-                if root.mac && root.legacy && root.paired: HorizontalLayout {
+                if root.mac && root.legacy && root.paired && !root.pairing-only: HorizontalLayout {
                     Text {text:"Android · IPv4"; vertical-alignment:center;}
                     LineEdit {text <=> root.peer; enabled:!root.bridging; accessible-label:"IPv4 del teléfono vinculado";}
                     Button {text:root.bridging ? "Detener Mac Bridge" : "Conectar Mac Bridge"; clicked => {root.service("bridge");}}
                 }
-                if root.paired: HorizontalLayout {
+                if root.paired && !root.pairing-only: HorizontalLayout {
                     Button {text:root.media ? "Revocar multimedia" : "Permitir multimedia"; clicked => {root.service("media");}}
                     Button {text:root.shortcuts ? "Revocar atajos" : "Permitir atajos"; clicked => {root.service("shortcuts");}}
                     Button {text:root.audio ? "Revocar audio" : "Permitir audio"; clicked => {root.service("audio");}}
@@ -326,8 +329,49 @@ impl View {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<std::process::ExitCode> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let flags: Vec<_> = args.iter().map(String::as_str).collect();
+    let mode = flags.first().copied().unwrap_or_default();
+    match flags.as_slice() {
+        #[cfg(windows)]
+        [] | ["--tray"] | ["--tray-smoke"] => {
+            tray::run(!flags.is_empty(), mode == "--tray-smoke")?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        #[cfg(windows)]
+        ["--editor" | "--editor-about" | "--editor-cycle"] => {}
+        #[cfg(not(windows))]
+        [] => {}
+        ["--studio-check"] | ["--studio-check", _] => {
+            if let Some(expected) = flags.get(1) {
+                anyhow::ensure!(*expected == deck_agent::studio::VERSION, "version mismatch");
+            }
+            let dir = tempfile::tempdir()?;
+            deck_agent::studio::check_identity(dir.path())?;
+            Editor::new(starter("Media"))?;
+            qrcode::QrCode::new(b"Studio")?;
+            Studio::new()?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        ["--loopback-test"] => {
+            tokio::runtime::Runtime::new()?.block_on(deck_agent::legacy::serve(true))?;
+            return Ok(std::process::ExitCode::SUCCESS);
+        }
+        ["--smoke"]
+        | ["--desktop-test"]
+        | ["--studio"]
+        | ["--studio", "--host", _]
+        | ["--studio", "--host", _, "--window"] => {}
+        _ => anyhow::bail!("unsupported preview arguments"),
+    }
     let ui = Studio::new()?;
+    ui.set_about(mode == "--editor-about");
+    ui.set_settings(matches!(mode, "--studio" | "--desktop-test"));
+    ui.set_pairing_only(mode == "--desktop-test");
+    if let Some(ip) = flags.get(2) {
+        ui.set_address(ip.parse::<std::net::Ipv4Addr>()?.to_string().into());
+    }
     ui.set_mac(cfg!(target_os = "macos"));
     let state = Rc::new(RefCell::new(View {
         editor: Editor::new(starter("Media"))?,
@@ -338,9 +382,18 @@ fn main() -> Result<()> {
     state.borrow_mut().refresh(&ui)?;
     let view = state.clone();
     let runtime = service::attach(&ui, state.clone())?;
+    if ui.get_pairing_only() {
+        ui.invoke_service("legacy".into());
+    }
+    let used = runtime.used.clone();
+    let touched = used.clone();
+    let cold = Rc::new(std::cell::Cell::new(false));
+    let unloaded = cold.clone();
+    let managed = matches!(mode, "--editor" | "--editor-about" | "--editor-cycle");
     let tray = runtime.tray.clone();
     let weak = ui.as_weak();
     ui.on_command(move |cmd, n| {
+        touched.set(true);
         if let Some(ui) = weak.upgrade()
             && let Err(e) = view.borrow_mut().command(&ui, &cmd, n)
         {
@@ -348,7 +401,22 @@ fn main() -> Result<()> {
         }
     });
     let weak = ui.as_weak();
-    ui.window().on_close_requested(move || {
+    let close = Rc::new(move || {
+        if managed
+            && !used.get()
+            && let Some(ui) = weak.upgrade()
+            && !ui.get_online()
+            && !ui.get_settings()
+            && !ui.get_about()
+            && ui.get_address() == "127.0.0.1"
+            && ui.get_peer() == "127.0.0.1"
+            && !state.borrow().pending(&ui)
+            && !state.borrow().editor.dirty()
+        {
+            unloaded.set(true);
+            let _ = slint::quit_event_loop();
+            return slint::CloseRequestResponse::HideWindow;
+        }
         if tray.borrow().is_some() {
             if let Some(ui) = weak.upgrade() {
                 ui.set_artwork(ModelRc::default());
@@ -364,8 +432,15 @@ fn main() -> Result<()> {
             slint::CloseRequestResponse::HideWindow
         }
     });
+    let on_close = close.clone();
+    ui.window().on_close_requested(move || on_close());
     ui.show()?;
-    let _probe = if std::env::args().nth(1).as_deref() == Some("--smoke") {
+    if mode == "--editor-cycle" {
+        slint::Timer::single_shot(std::time::Duration::from_secs(2), move || {
+            close();
+        });
+    }
+    let _probe = if mode == "--smoke" {
         ui.set_label("Unsaved draft".into());
         let timer = slint::Timer::default();
         let weak = ui.as_weak();
@@ -393,5 +468,9 @@ fn main() -> Result<()> {
     };
     slint::run_event_loop_until_quit()?;
     drop(runtime);
-    Ok(())
+    #[cfg(windows)]
+    if cold.get() {
+        return Ok(tray::RETURN_TO_TRAY.into());
+    }
+    Ok(std::process::ExitCode::SUCCESS)
 }

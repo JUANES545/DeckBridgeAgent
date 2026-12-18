@@ -24,6 +24,13 @@ pub type Store = Arc<Mutex<State>>;
 pub type Shutdown = axum_server::Handle<SocketAddr>;
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-rust-preview");
 
+pub fn check_identity(folder: &Path) -> Result<()> {
+    let owner = Owner::acquire(folder)?;
+    let (pin, _) = certificate(folder, "127.0.0.1:8768".parse()?)?;
+    ensure!(!State::open(owner, pin)?.paired()?, "unexpected pairing");
+    Ok(())
+}
+
 fn certificate(folder: &Path, address: SocketAddrV4) -> Result<(String, Vec<u8>)> {
     let path = folder.join("identity.pem");
     ensure!(!path.is_symlink(), "invalid identity");

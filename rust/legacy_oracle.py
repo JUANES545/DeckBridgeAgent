@@ -10,8 +10,8 @@ from oracle import ROOT
 binary = ROOT / "target/debug" / ("legacy-probe.exe" if os.name == "nt" else "legacy-probe")
 
 
-def request(path, body=None, token=None, expected=200):
-    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", 8765, timeout=4)) as client:
+def request(path, body=None, token=None, expected=200, port=8765):
+    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=4)) as client:
         client.request("GET" if body is None else "POST", path, None if body is None else json.dumps(body),
                        {"X-DeckBridge-Pair-Token": token} if token else {})
         response = client.getresponse()
@@ -19,7 +19,7 @@ def request(path, body=None, token=None, expected=200):
         return json.load(response)
 
 
-with subprocess.Popen([binary, "--loopback-test"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+with subprocess.Popen([binary, "--classic-fixture"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
     try:
         assert child.stdout.readline().strip() == "ready"
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
@@ -40,8 +40,33 @@ with subprocess.Popen([binary, "--loopback-test"], text=True, stdin=subprocess.P
         request("/action", {"type": "test_echo"}, expected=401)
         request("/action", {"type": "test_echo"}, token)
         request("/action", {"type": "key", "key": "enter"}, token, 403)
+        status = request("/api/status/")
+        assert status["state"] == "connected" and status["device_name"] == "Android"
+        assert [a["ok"] for a in status["last_actions"]] == [False, True]
+        assert token not in json.dumps(status)
+        for route in ("/api/forget", "/api/pair", "/v1/pairing/host/respond", "/v1/pairing/host/unpair"):
+            assert request(route, {}, token, 403)["error"] == "local_operator_required"
+        assert request("/health", token=token)["pairing"]["pair_token_valid"]
         print("Legacy loopback discovery, QR claim, approval, token enforcement and action isolation passed")
     finally:
         if child.poll() is None:
             print("quit", file=child.stdin, flush=True)
+        assert child.wait(8) == 0
+
+
+with subprocess.Popen([binary, "--loopback-test"], text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
+    try:
+        assert child.stdout.readline().strip() == "ready"
+        assert not request("/health", port=18765)["lan_discovery"]["listening"]
+        session = request("/v1/pairing/sessions", {"mobile_device_id": "ci"}, port=18765)
+        print("a " + session["pairing_code"], file=child.stdin, flush=True)
+        assert child.stdout.readline().strip() == "ok"
+        token = request("/v1/pairing/sessions/" + session["session_id"], port=18765)["pair_token"]
+        assert request("/action", {"type": "test_echo"}, token, 403, 18765)["error"] == "actions_disabled"
+        print("u", file=child.stdin, flush=True)
+        assert child.stdout.readline().strip() == "ok"
+        assert request("/api/status", port=18765)["state"] == "idle"
+    finally:
+        if child.poll() is None:
+            print("q", file=child.stdin, flush=True)
         assert child.wait(8) == 0

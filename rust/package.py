@@ -59,9 +59,53 @@ if sys.platform == "darwin":
     for name in ("deckbridge-preview", "deck-audio"):
         shutil.copy2(DIST / name, bundle / "MacOS")
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", bundle.parent], check=True)
+    subprocess.run([bundle / "MacOS/deckbridge-preview", "--studio-check"], check=True, timeout=70)
     subprocess.run([bundle / "MacOS/deckbridge-preview", "--smoke"], check=True, timeout=70)
     subprocess.run(["ditto", "-c", "-k", "--keepParent", DIST, ROOT / "DeckBridge-Preview-macOS.zip"], check=True)
 else:
+    exe = DIST / "deckbridge-preview.exe"
+    subprocess.run([exe, "--studio-check"], check=True, timeout=70)
+    assert subprocess.run([exe, "--studio-check", "wrong"], timeout=30).returncode != 0
+    child = subprocess.Popen([exe, "--tray-smoke"])
+    try:
+        process = psutil.Process(child.pid)
+        start = time.monotonic()
+        idle, editors = [[]], []
+        active = None
+        while child.poll() is None and time.monotonic() - start < 180:
+            try:
+                descendants = process.children(recursive=True)
+                assert len(descendants) <= 1, "duplicate editor"
+                tree = [process, *descendants]
+                sample = (round(time.monotonic()-start, 2),
+                          round(sum(p.memory_full_info().uss for p in tree)/2**20, 2),
+                          sum(p.num_handles() for p in tree),
+                          round(sum(p.cpu_times().user+p.cpu_times().system for p in tree), 4))
+                assert not any(p.net_connections("inet") for p in tree)
+                if descendants:
+                    if active is None:
+                        active = descendants[0].pid
+                        editors.append([])
+                    assert descendants[0].pid == active
+                    editors[-1].append(sample)
+                else:
+                    if active is not None:
+                        idle.append([])
+                        active = None
+                    idle[-1].append(sample)
+            except psutil.NoSuchProcess:
+                pass
+            time.sleep(.15)
+        assert child.wait(5) == 0 and len(editors) == 6 and len(idle) == 7
+        assert all(len(stage) >= 3 for stage in idle + editors)
+        print("Tray only (startup, warmup, five cycles): elapsed s, private MiB, handles, CPU s",
+              [stage[-1] for stage in idle])
+        print("Editor tree peaks (warmup, five cycles)", [max(stage, key=lambda v: v[1]) for stage in editors])
+        assert max(stage[-1][1] for stage in idle[2:]) < min(max(s[1] for s in stage) for stage in editors[1:])
+    finally:
+        if child.poll() is None:
+            child.terminate()
+            child.wait(5)
     started = time.monotonic()
     child = subprocess.Popen([DIST / "deckbridge-preview.exe", "--smoke"])
     try:
