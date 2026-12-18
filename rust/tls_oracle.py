@@ -11,6 +11,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import statistics
 import uuid
@@ -20,13 +21,23 @@ from oracle import ROOT, oracle
 from studio_state import StudioState
 
 BIN = ROOT / "target" / "debug" / ("studio-probe.exe" if os.name == "nt" else "studio-probe")
+if "--soak" in sys.argv:
+    BIN = ROOT / "native-preview" / BIN.name
 
 
 @contextlib.contextmanager
-def session(folder):
-    child = subprocess.Popen([BIN, folder], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+def session(folder, desktop=False):
+    args = [ROOT / "native-preview/deckbridge-preview.exe", "--connected-smoke"] if desktop else [BIN, folder]
+    child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    watchdog = threading.Timer(150 if desktop else 45, child.kill)
+    watchdog.start()
     try:
-        port, pin = child.stdout.readline().strip().split()
+        if desktop:
+            info = json.loads(child.stdout.readline())
+            port, pin, folder = str(info["port"]), info["pin"], Path(info["folder"])
+        else:
+            port, pin = child.stdout.readline().strip().split()
+            watchdog.cancel()
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
         context.load_verify_locations(cafile=str(folder / "identity.pem"))
 
@@ -45,8 +56,11 @@ def session(folder):
                 return json.loads(raw) if raw else None
 
         def command(cmd):
-            print(cmd, file=child.stdin, flush=True)
-            assert child.stdout.readline().strip() == "ok"
+            if desktop and cmd == "pid":
+                return child.pid
+            if not desktop or cmd != "invite":
+                print(cmd, file=child.stdin, flush=True)
+                assert child.stdout.readline().strip() == "ok"
             if cmd == "invite":
                 path = folder / "invite.uri"
                 query = parse_qs(urlparse(path.read_text()).query)
@@ -55,9 +69,47 @@ def session(folder):
                 return {"invite": query["invite"][0], "mobile_device_id": "ci", "mobile_display_name": "CI"}
         yield request, command, pin
     finally:
+        watchdog.cancel()
         if child.poll() is None:
             print("quit", file=child.stdin, flush=True)
-        assert child.wait(10) == 0
+        try:
+            assert child.wait(10) == 0
+        except subprocess.TimeoutExpired:
+            child.terminate()
+            child.wait(5)
+            raise
+
+
+def connected_smoke():
+    import psutil
+    with session(None, desktop=True) as (call, cmd, pin):
+        token = call("pair", cmd("invite"))["token"]
+        process = psutil.Process(cmd("pid"))
+        measurements = {"show": [], "hide": []}
+        for cycle in range(6):
+            for phase in measurements:
+                cmd(phase)
+                time.sleep(.45)
+                tree = [process, *process.children(recursive=True)]
+                cpu = sum(sum(p.cpu_times()[:2]) for p in tree)
+                start = time.monotonic()
+                private, handles = [], []
+                for _ in range(5):
+                    assert call("status", token=token)["host_id"] == pin
+                    uid = str(uuid.uuid4())
+                    data = {"id": uid, "action": {"type": "test_echo"}}
+                    assert call("action", data, token) == {"ok": True, "id": uid}
+                    tree = [process, *process.children(recursive=True)]
+                    private.append(sum(p.memory_info().private for p in tree) / 2**20)
+                    handles.append(sum(p.num_handles() for p in tree))
+                    time.sleep(.4)
+                elapsed = time.monotonic() - start
+                busy = sum(sum(p.cpu_times()[:2]) for p in tree) - cpu
+                if cycle:
+                    measurements[phase].append((round(max(private), 2), max(handles), round(100*busy/elapsed, 3)))
+        for phase, values in measurements.items():
+            print("Connected HTTPS", phase, "peak private MiB, handles, % one core under traffic", values)
+        cmd("show")
 
 
 def exercise(folder):
@@ -125,15 +177,19 @@ def soak(folder):
                 durations.append(1000 * (time.monotonic()-begin))
                 previous = {"id": str(uuid.uuid4()), "action": {"type": "test_echo"}}
                 for _ in range(2):
-                    assert call("action", previous, token)["id"] == previous["id"]
+                    assert call("action", previous, token) == {"ok": True, "id": previous["id"]}
                 time.sleep(.7)
         with contextlib.closing(sqlite3.connect(folder / "studio.sqlite3")) as db:
-            assert db.execute("SELECT count(*) FROM receipts WHERE status=200").fetchone()[0] == len(durations)
+            assert db.execute("SELECT count(*), count(DISTINCT id), sum(status=200) FROM receipts").fetchone() == (len(durations),)*3
+            assert db.execute("PRAGMA quick_check").fetchone() == ("ok",)
         print("cycle", cycle, "total receipts", len(durations), flush=True)
     print("seconds", time.monotonic()-started, "status ms p50/p95", statistics.median(durations),
           statistics.quantiles(durations, n=100)[94])
 
 
 if __name__ == "__main__":
+    if "--connected" in sys.argv:
+        connected_smoke()
+        sys.exit(0)
     with tempfile.TemporaryDirectory() as directory:
         (soak if "--soak" in sys.argv else exercise)(Path(directory))

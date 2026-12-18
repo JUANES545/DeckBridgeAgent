@@ -9,26 +9,13 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
 jobs:
-  endurance:
-    if: github.ref == 'refs/heads/feature/rust-migration' && contains(github.event.head_commit.message, '[soak]')
-    runs-on: windows-latest
-    timeout-minutes: 55
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-      - uses: dtolnay/rust-toolchain@stable
-      - run: python -m pip install pillow cryptography
-      - run: cargo build --locked -p deck-agent --bin studio-probe
-      - run: python -u rust/tls_oracle.py --soak
   native:
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 85
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       CARGO_INCREMENTAL: 0
@@ -62,6 +49,12 @@ jobs:
       - run: cargo build --workspace --locked
       - run: cargo build --workspace --locked --release
       - run: python rust/package.py
+      - name: Measure packaged Studio under authenticated loopback traffic
+        if: runner.os == 'Windows'
+        run: python -u rust/tls_oracle.py --connected
+      - name: Endurance with the packaged release-mode Studio probe
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/feature/rust-migration' && contains(github.event.head_commit.message, '[soak]')
+        run: python -u rust/tls_oracle.py --soak
       - uses: actions/upload-artifact@v4
         with:
           name: deckbridge-rust-preview-${{ matrix.os }}

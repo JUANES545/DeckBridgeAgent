@@ -83,6 +83,7 @@ pub struct State {
     pub shortcuts: bool,
     pub audio: bool,
     pub last_result: Option<(u16, Instant)>,
+    pub(crate) sensors: std::sync::Arc<std::sync::Mutex<()>>,
 }
 impl State {
     pub fn open(owner: Owner, host_id: String) -> Result<Self> {
@@ -103,6 +104,7 @@ impl State {
             shortcuts: false,
             audio: false,
             last_result: None,
+            sensors: Default::default(),
         })
     }
     fn verifier(&self) -> Result<Option<Vec<u8>>> {

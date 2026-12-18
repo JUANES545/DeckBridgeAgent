@@ -154,7 +154,7 @@ pub(crate) fn start_tray() -> Result<TrayIcon> {
         .with_icon(icon)
         .build()?)
 }
-pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
+pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<Runtime> {
     let folder = tempfile::tempdir()?;
     let mut path = folder.path().to_owned();
     let legacy = Rc::new(RefCell::new(None::<deck_agent::legacy::Shared>));
@@ -183,6 +183,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
         let Some(ui)=weak.upgrade()else{return};
         interacted.set(true);
         let result=(||->Result<()>{
+            ensure!(!connected || cmd=="toggle","Modo de medición");
             if cmd=="updates"{
                 if !ui.get_checking(){
                     ui.set_checking(true);
@@ -205,7 +206,13 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
             if cmd=="legacy"{
                 ensure!(!busy.get()&&!ui.get_online(),"Detén el servidor actual");
                 let pairing_only=ui.get_pairing_only();
-                if !pairing_only && !ask("¿Activar HTTP 8765 y UDP 8766 solo en 127.0.0.1? El modo clásico no cifra la conexión."){return Ok(());}
+                let binding=if pairing_only {deck_agent::legacy::Classic::default()}else{
+                    deck_agent::legacy::Classic{
+                        http:std::net::SocketAddrV4::new(ui.get_address().trim().parse()?,ui.get_classic_port().trim().parse()?),
+                        udp:ui.get_discovery_port().trim().parse()?,
+                    }.validate()?
+                };
+                if !pairing_only && !ask(&format!("¿Activar HTTP en {} y descubrimiento UDP {}? El modo clásico envía el vínculo y las acciones sin cifrar. Usa solo una red privada de confianza. No se cambiará el firewall.",binding.http,binding.udp)){return Ok(());}
                 let (signal,exit)=tokio::sync::oneshot::channel();
                 *stop.borrow_mut()=Some(signal);
                 busy.set(true);
@@ -213,7 +220,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 let path=path.borrow().clone();
                 *task.borrow_mut()=Some(std::thread::spawn(move||{
                     let result=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()
-                        .map_err(anyhow::Error::from).and_then(|rt|rt.block_on(deck_agent::legacy::run_local(&path,pairing_only,|db|{let _=tx.send(Event::Local(db));},exit)));
+                        .map_err(anyhow::Error::from).and_then(|rt|rt.block_on(deck_agent::legacy::run_classic(&path,binding,pairing_only,|db|{let _=tx.send(Event::Local(db));},exit)));
                     let _=tx.send(if result.is_ok(){Event::Stopped}else{Event::Failed});
                 }));
                 return Ok(());
@@ -224,7 +231,8 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 "shortcuts" if !ui.get_shortcuts()=>Some("¿Permitir atajos del catálogo, Intro y Escape? Actuarán en la aplicación enfocada."),
                 "media" if !ui.get_media()=>Some("¿Permitir al teléfono controlar la reproducción y el volumen del equipo?"),
                 "audio" if !ui.get_audio()=>Some("¿Permitir consultar y cambiar el audio, las sesiones o la salida de este equipo?"),
-                "bridge" if !ui.get_bridging()=>Some("¿Conectar por HTTP al puerto 8767 de la IP indicada? Se enviará el token sin cifrar. Usa solo un túnel local o una red privada de confianza."),
+                "bridge" if !ui.get_bridging() && !ui.get_adb_serial().is_empty()=>Some("¿Consultar ADB para verificar el reenvío 8767 del dispositivo indicado y usarlo para Mac Bridge? No se crearán reenvíos."),
+                "bridge" if !ui.get_bridging()=>Some("¿Conectar por HTTP al puerto 8767 de la IP indicada? El token viaja sin cifrar. Se guardará la IP privada tras la conexión. Usa solo un destino de confianza."),
                 "forget"=>Some("¿Revocar el vínculo y retirar el perfil?"),
                 "share"=>Some("¿Compartir el perfil actual con el teléfono vinculado? Incluye texto e imágenes."),
                 "accept" if ui.get_legacy()=>Some("¿Coinciden el teléfono y el código? Aprueba solo si coinciden."),
@@ -245,7 +253,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     "accept"|"reject"=>db.respond(&code,cmd=="accept")?,
                     "forget"=>db.unpair()?,
                     "bridge" if db.bridge_active()=>db.stop_bridge(),
-                    "bridge"=>db.start_bridge(ui.get_peer().parse()?)?,
+                    "bridge"=>db.start_bridge(ui.get_peer().parse()?,ui.get_adb_serial().as_str())?,
                     "shortcuts" if db.paired() => db.shortcuts = !ui.get_shortcuts(),
                     "media" if db.paired() => db.media = !ui.get_media(),
                     "audio" if db.paired() => db.audio = !ui.get_audio(),
@@ -254,7 +262,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 return Ok(());
             }
             ensure!(!ui.get_pairing_only(),"Solo vinculación local");
-            if cmd=="toggle"&&!ui.get_online()&&!ask("¿Activar HTTPS en la dirección indicada, puerto 8768? No se modificarán las reglas de red."){return Ok(());}
+            if cmd=="toggle"&&!connected&&!ui.get_online()&&!ask("¿Activar HTTPS en la dirección indicada, puerto 8768? No se modificarán las reglas de red."){return Ok(());}
             let mut live=live.borrow_mut();
             if cmd=="toggle"{
                 ensure!(!busy.get(),"Espera a que termine la operación");
@@ -263,14 +271,23 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     ui.set_inviting(false);ui.set_qr(Image::default());
                     return Ok(());
                 }
-                let ip=ui.get_address().parse::<std::net::Ipv4Addr>()?;
+                let addr=if connected {std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST,0)}else{std::net::SocketAddrV4::new(ui.get_address().trim().parse()?,8768)};
                 busy.set(true);
                 let tx=tx.clone();let path=path.borrow().clone();
                 *task.borrow_mut()=Some(std::thread::spawn(move||{
                     let outcome=(||->Result<()>{
                         let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
                         rt.block_on(async{
-                            let host=Listener::bind(std::net::SocketAddrV4::new(ip,8768),&path).await?;
+                            let host=Listener::bind(addr,&path).await?;
+                            if connected {
+                                use std::io::Write;
+                                let mut db=host.state.lock().unwrap();
+                                let mut file=tempfile::NamedTempFile::new_in(&path)?;
+                                file.write_all(db.invite(host.addr)?.as_bytes())?;
+                                file.persist_noclobber(path.join("invite.uri"))?;
+                                println!("{}",serde_json::json!({"port":host.addr.port(),"folder":path,"pin":db.host_id}));
+                                std::io::stdout().flush()?;
+                            }
                             let service=Running{store:host.state.clone(),addr:host.addr,stop:host.shutdown.clone(),client_revision:String::new()};
                             if tx.send(Event::Started(service)).is_err(){return Ok(());}
                             host.serve().await
@@ -360,6 +377,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     ui.set_versions(text.into());
                     continue;
                 }
+                if !ui.window().is_visible() && !ui.get_inviting(){return;}
                 pending.set(false);
                 match event {
                     Event::Local(db)=>{
@@ -404,13 +422,14 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 ui.set_shortcuts(db.shortcuts);
                 ui.set_audio(db.audio);
                 ui.set_bridging(db.bridge_active());
+                ui.set_saved_peer(db.saved_peer.map(|ip|ip.to_string()).unwrap_or_default().into());
                 let latest=db.last_result.map(|code|format!("Última acción · HTTP {code}")).unwrap_or_default();
                 ui.set_recent(format!("{} {latest}",db.bridge_status).into());
                 if !db.has_qr(){ui.set_inviting(false);ui.set_qr(Image::default());}
                 let (name,code)=request.unwrap_or_default();
                 let label=if db.paired(){"Vinculado"}else{"Sin vincular"};
-                ui.set_status(format!("{label} · 127.0.0.1:{}",db.port()).into());
-                ui.set_incoming(if code.is_empty(){"Esperando solicitud local".into()}else{format!("Comprueba el código de {name}: {code}").into()});
+                ui.set_status(format!("{label} · {}",db.address()).into());
+                ui.set_incoming(if code.is_empty(){"Esperando solicitud del teléfono".into()}else{format!("Comprueba el código de {name}: {code}").into()});
                 *displayed.borrow_mut()=code;
             }
             if let Some(host) = running.borrow_mut().as_mut()

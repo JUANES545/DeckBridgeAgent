@@ -119,12 +119,21 @@ fn response((code, value): Reply) -> Response {
     )
         .into_response()
 }
+fn phone_policy(state: &State) -> Result<Value> {
+    let mut policy = crate::platform::catalog(&state.owner.folder)?;
+    policy["media"] = state.media.into();
+    policy["shortcuts"] = state.shortcuts.into();
+    policy["audio"] = state.audio.into();
+    policy["mixer"] = state.audio.into();
+    Ok(policy)
+}
 fn request(
-    state: &mut State,
+    store: &Store,
     method: Method,
     path: &str,
     headers: HeaderMap,
     body: Bytes,
+    read_status: impl FnOnce(&Value) -> Value,
 ) -> Result<Response> {
     let Some(route) = path.strip_prefix("/studio/v1/") else {
         return Ok(response(error(404, "not_found")));
@@ -157,14 +166,15 @@ fn request(
         .next()
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default();
+    let lock = || {
+        store
+            .lock()
+            .map_err(|_| anyhow::anyhow!("state unavailable"))
+    };
+    let mut state = lock()?;
     if route != "pair" && (auth.next().is_some() || !state.authenticate(value)?) {
         return Ok(response(error(401, "unauthorized")));
     }
-    let mut policy = crate::platform::catalog(&state.owner.folder)?;
-    policy["media"] = state.media.into();
-    policy["shortcuts"] = state.shortcuts.into();
-    policy["audio"] = state.audio.into();
-    policy["mixer"] = state.audio.into();
     if get {
         if route == "config" {
             return Ok(match &state.shared {
@@ -182,7 +192,20 @@ fn request(
                 None => StatusCode::NO_CONTENT.into_response(),
             });
         }
-        let mut snapshot = crate::platform::status(&policy);
+        let policy = phone_policy(&state)?;
+        let sensors = state.sensors.clone();
+        let Ok(_reading) = sensors.try_lock() else {
+            return Ok(response(error(503, "status_busy")));
+        };
+        drop(state);
+        let mut snapshot = read_status(&policy);
+        let mut state = lock()?;
+        if !state.authenticate(value)? {
+            return Ok(response(error(401, "unauthorized")));
+        }
+        if phone_policy(&state)? != policy {
+            return Ok(response(error(409, "permissions_changed")));
+        }
         snapshot["capabilities"]
             .as_array_mut()
             .unwrap()
@@ -203,6 +226,7 @@ fn request(
         "pair" => state.pair(&data)?,
         "config" => state.propose(&data),
         _ => {
+            let policy = phone_policy(&state)?;
             let result = state.perform(
                 "phone",
                 data["id"].as_str().unwrap_or_default(),
@@ -229,10 +253,14 @@ async fn handle(
     body: Bytes,
 ) -> Response {
     let result = tokio::task::spawn_blocking(move || {
-        let mut state = state
-            .lock()
-            .map_err(|_| anyhow::anyhow!("state unavailable"))?;
-        request(&mut state, method, uri.path(), headers, body)
+        request(
+            &state,
+            method,
+            uri.path(),
+            headers,
+            body,
+            crate::platform::status,
+        )
     })
     .await;
     let mut out = match result {
@@ -244,6 +272,70 @@ async fn handle(
         header::HeaderValue::from_static("no-store"),
     );
     out
+}
+
+#[test]
+fn slow_sensors_do_not_block_dispatch_or_return_revoked_data() -> Result<()> {
+    use std::sync::mpsc::channel;
+    let dir = tempfile::tempdir()?;
+    let mut db = State::open(Owner::acquire(dir.path())?, "fixture".into())?;
+    let invite = db.invite("127.0.0.1:8768".parse()?)?;
+    let (_,paired)=db.pair(&json!({"invite":invite.split_once("&invite=").unwrap().1,"mobile_device_id":"test","mobile_display_name":"test"}))?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {}", paired["token"].as_str().unwrap()).parse()?,
+    );
+    let store = Arc::new(Mutex::new(db));
+    for status in [409, 401] {
+        let (started, ready) = channel();
+        let (release, wait) = channel();
+        let db = store.clone();
+        let auth = headers.clone();
+        let task = std::thread::spawn(move || {
+            request(
+                &db,
+                Method::GET,
+                "/studio/v1/status",
+                auth,
+                Bytes::new(),
+                |_| {
+                    started.send(()).unwrap();
+                    wait.recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap();
+                    json!({"capabilities":[]})
+                },
+            )
+        });
+        ready.recv_timeout(std::time::Duration::from_secs(5))?;
+        assert!(store.try_lock().is_ok());
+        let body = Bytes::from(
+            json!({"id":uuid::Uuid::new_v4().to_string(),"action":{"type":"test_echo"}})
+                .to_string(),
+        );
+        let mut auth = headers.clone();
+        auth.insert(header::CONTENT_LENGTH, body.len().into());
+        assert_eq!(
+            request(
+                &store,
+                Method::POST,
+                "/studio/v1/action",
+                auth,
+                body,
+                |_| unreachable!()
+            )?
+            .status(),
+            200
+        );
+        if status == 409 {
+            store.lock().unwrap().audio = true;
+        } else {
+            store.lock().unwrap().forget()?;
+        }
+        release.send(())?;
+        assert_eq!(task.join().unwrap()?.status(), status);
+    }
+    Ok(())
 }
 
 #[tokio::test]

@@ -32,6 +32,10 @@ slint::slint! {
         in-out property <bool> about;
         in-out property <bool> settings;
         in-out property <string> address: "127.0.0.1";
+        in-out property <string> classic-port: "8765";
+        in-out property <string> discovery-port: "8766";
+        in-out property <string> adb-serial;
+        in property <string> saved-peer;
         in property <bool> online;
         in property <bool> legacy;
         in property <bool> pairing-only;
@@ -70,11 +74,18 @@ slint::slint! {
             }
             if root.settings && !root.about : VerticalLayout {
                 spacing:8px;
-                Text { text:root.legacy ? "Clásico · Solo loopback · Sin cifrado" : "Studio HTTPS · Permisos locales por sesión"; font-size:18px; }
+                Text { text:root.pairing-only ? "Prueba local · Solo vinculación" : root.legacy ? "Clásico · HTTP sin cifrado" : "Studio HTTPS · Permisos locales por sesión"; font-size:18px; }
+                if !root.online && !root.pairing-only: HorizontalLayout {
+                    Text {text:"IPv4 local"; vertical-alignment:center;}
+                    host := LineEdit { text <=> root.address; accessible-label:"IPv4 local para HTTPS o clásico"; accepted => {tcp.focus();} }
+                    Text {text:"HTTP clásico"; vertical-alignment:center;}
+                    tcp := LineEdit {text <=> root.classic-port; accessible-label:"Puerto HTTP clásico"; accepted => {udp.focus();}}
+                    Text {text:"UDP"; vertical-alignment:center;}
+                    udp := LineEdit {text <=> root.discovery-port; accessible-label:"Puerto UDP de descubrimiento"; accepted => {host.focus();}}
+                }
                 HorizontalLayout {
-                    LineEdit { text <=> root.address; enabled: !root.online; accessible-label:"IPv4 local"; }
                     Button { text:root.online ? "Detener" : root.pairing-only ? "Iniciar prueba local" : "Activar HTTPS"; clicked => {root.service(root.pairing-only && !root.online ? "legacy" : "toggle");} }
-                    if !root.online && !root.pairing-only: Button {text:"Clásico local"; clicked => {root.service("legacy");}}
+                    if !root.online && !root.pairing-only: Button {text:"Activar clásico"; clicked => {root.service("legacy");}}
                     if !root.online && !root.pairing-only: Button {text:"Estado…"; clicked => {root.service("folder");}}
                     Button { text:root.inviting ? "Cancelar QR" : "Vincular"; enabled: root.online && !root.paired; clicked => {root.service("pair");} }
                     Button { text:"Olvidar"; enabled:root.paired; clicked => {root.service("forget");} }
@@ -83,7 +94,9 @@ slint::slint! {
                 Text {text:root.fingerprint; wrap:char-wrap;}
                 if root.mac && root.legacy && root.paired && !root.pairing-only: HorizontalLayout {
                     Text {text:"Android · IPv4"; vertical-alignment:center;}
-                    LineEdit {text <=> root.peer; enabled:!root.bridging; accessible-label:"IPv4 del teléfono vinculado";}
+                    LineEdit {text <=> root.peer; enabled:!root.bridging; accessible-label:"IPv4 del teléfono vinculado"; accepted => {serial.focus();}}
+                    if root.saved-peer != "" && !root.bridging: Button {text:root.saved-peer; accessible-label:"Usar destino guardado " + root.saved-peer; clicked => {root.peer=root.saved-peer;root.adb-serial="";}}
+                    serial := LineEdit {text <=> root.adb-serial; enabled:!root.bridging; placeholder-text:"Serie ADB opcional"; accessible-label:"Serie USB para verificar reenvío ADB local";}
                     Button {text:root.bridging ? "Detener Mac Bridge" : "Conectar Mac Bridge"; clicked => {root.service("bridge");}}
                 }
                 if root.paired && !root.pairing-only: HorizontalLayout {
@@ -359,6 +372,7 @@ fn main() -> Result<std::process::ExitCode> {
             return Ok(std::process::ExitCode::SUCCESS);
         }
         ["--smoke"]
+        | ["--connected-smoke"]
         | ["--desktop-test"]
         | ["--studio"]
         | ["--studio", "--host", _]
@@ -381,7 +395,12 @@ fn main() -> Result<std::process::ExitCode> {
     }));
     state.borrow_mut().refresh(&ui)?;
     let view = state.clone();
-    let runtime = service::attach(&ui, state.clone())?;
+    let connected = mode == "--connected-smoke";
+    let runtime = service::attach(&ui, state.clone(), connected)?;
+    if connected {
+        ui.set_label("Unsaved draft".into());
+        ui.invoke_service("toggle".into());
+    }
     if ui.get_pairing_only() {
         ui.invoke_service("legacy".into());
     }
@@ -409,6 +428,8 @@ fn main() -> Result<std::process::ExitCode> {
             && !ui.get_settings()
             && !ui.get_about()
             && ui.get_address() == "127.0.0.1"
+            && ui.get_classic_port() == "8765"
+            && ui.get_discovery_port() == "8766"
             && ui.get_peer() == "127.0.0.1"
             && !state.borrow().pending(&ui)
             && !state.borrow().editor.dirty()
@@ -435,6 +456,46 @@ fn main() -> Result<std::process::ExitCode> {
     let on_close = close.clone();
     ui.window().on_close_requested(move || on_close());
     ui.show()?;
+    let _connected_probe = if connected {
+        use std::io::{BufRead, Write};
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for command in std::io::stdin().lock().lines().map_while(Result::ok) {
+                if tx.send(command).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send("quit".to_owned());
+        });
+        let timer = slint::Timer::default();
+        let weak = ui.as_weak();
+        timer.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(100),
+            move || {
+                let Some(ui) = weak.upgrade() else { return };
+                let Ok(cmd) = rx.try_recv() else { return };
+                assert_eq!(ui.get_label().as_str(), "Unsaved draft");
+                match cmd.as_str() {
+                    "hide" => {
+                        ui.hide().unwrap();
+                        ui.set_artwork(ModelRc::default());
+                    }
+                    "show" => ui.show().unwrap(),
+                    _ => {
+                        slint::quit_event_loop().unwrap();
+                        return;
+                    }
+                }
+                assert_eq!(ui.window().is_visible(), cmd == "show");
+                println!("ok");
+                std::io::stdout().flush().unwrap();
+            },
+        );
+        Some(timer)
+    } else {
+        None
+    };
     if mode == "--editor-cycle" {
         slint::Timer::single_shot(std::time::Duration::from_secs(2), move || {
             close();

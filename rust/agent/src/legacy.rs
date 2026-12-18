@@ -1,9 +1,9 @@
-//! Classic listeners stay on loopback. Only the local operator can approve a link.
+//! Only the local operator can enable private LAN mode or approve a link.
 use anyhow::{Context, Result, ensure};
 use axum::{
     Router,
     body::Bytes,
-    extract::{DefaultBodyLimit, State},
+    extract::{ConnectInfo, DefaultBodyLimit, State},
     http::{HeaderMap, Method, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::any,
@@ -12,7 +12,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -36,6 +36,32 @@ struct Session {
     display: String,
     expires: Instant,
 }
+#[derive(Clone, Copy)]
+pub struct Classic {
+    pub http: SocketAddrV4,
+    pub udp: u16,
+}
+impl Default for Classic {
+    fn default() -> Self {
+        Self {
+            http: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 8765),
+            udp: 8766,
+        }
+    }
+}
+impl Classic {
+    pub fn validate(self) -> Result<Self> {
+        ensure!(
+            self.http.ip().is_private() || self.http.ip().is_loopback(),
+            "Usa una IPv4 privada o local para el modo clásico"
+        );
+        ensure!(
+            self.http.port() >= 1024 && self.udp >= 1024,
+            "Usa puertos entre 1024 y 65535"
+        );
+        Ok(self)
+    }
+}
 #[derive(Default)]
 pub struct Legacy {
     sessions: HashMap<String, Session>,
@@ -46,9 +72,12 @@ pub struct Legacy {
     pub shortcuts: bool,
     pub audio: bool,
     bridge: Option<tokio::sync::watch::Sender<Option<SocketAddr>>>,
+    adb_serial: Option<String>,
+    pub saved_peer: Option<Ipv4Addr>,
     pub bridge_status: &'static str,
     pub last_result: Option<u16>,
     pairing_port: Option<u16>,
+    binding: Classic,
     last_contact: Option<Instant>,
     recent: Vec<Value>,
 }
@@ -73,6 +102,12 @@ impl Legacy {
                 "device record"
             );
             db.token = Some(secret.into());
+            db.saved_peer = record
+                .as_object_mut()
+                .unwrap()
+                .remove("bridge_ipv4")
+                .and_then(|v| v.as_str()?.parse().ok())
+                .filter(private_peer);
             db.paired = Some(record);
         }
         db.state = Some(owner);
@@ -90,6 +125,7 @@ impl Legacy {
             state: self.state.take(),
             bridge: self.bridge.take(),
             pairing_port: self.pairing_port,
+            binding: self.binding,
             ..Self::default()
         };
         Ok(())
@@ -98,25 +134,28 @@ impl Legacy {
         self.token.is_some()
     }
     pub fn port(&self) -> u16 {
-        self.pairing_port.unwrap_or(8765)
+        self.pairing_port.unwrap_or(self.binding.http.port())
+    }
+    pub fn address(&self) -> SocketAddrV4 {
+        SocketAddrV4::new(*self.binding.http.ip(), self.port())
     }
     pub fn bridge_active(&self) -> bool {
         self.bridge
             .as_ref()
             .is_some_and(|sender| sender.borrow().is_some())
     }
-    pub fn start_bridge(&mut self, ip: Ipv4Addr) -> Result<()> {
+    pub fn start_bridge(&mut self, ip: Ipv4Addr, serial: &str) -> Result<()> {
         ensure!(
             cfg!(target_os = "macos") && self.paired(),
             "Mac vinculado requerido"
         );
+        ensure!(private_peer(&ip), "IPv4 privada requerida");
         ensure!(
-            ip.is_loopback()
-                || ip.is_private()
-                || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1])),
-            "IPv4 privada requerida"
+            serial.is_empty() || (ip == Ipv4Addr::LOCALHOST && valid_serial(serial)),
+            "ADB requiere 127.0.0.1 y un número de serie USB"
         );
         ensure!(!self.bridge_active(), "Bridge activo");
+        self.adb_serial = (!serial.is_empty()).then(|| serial.to_owned());
         self.bridge
             .as_ref()
             .context("Bridge detenido")?
@@ -129,6 +168,19 @@ impl Legacy {
             sender.send_replace(None);
         }
         self.bridge_status = "";
+        self.adb_serial = None;
+    }
+    fn remember_peer(&mut self, ip: Ipv4Addr) -> Result<()> {
+        if self.saved_peer == Some(ip) || ip.is_loopback() {
+            return Ok(());
+        }
+        let owner = self.state.as_ref().context("preview state")?;
+        let mut record = self.paired.clone().context("missing link")?;
+        record["bridge_ipv4"] = ip.to_string().into();
+        record["pair_token"] = self.token.as_deref().context("missing pairing")?.into();
+        write_record(owner, &record)?;
+        self.saved_peer = Some(ip);
+        Ok(())
     }
     pub fn pending(&mut self) -> Option<(String, String)> {
         self.purge();
@@ -146,7 +198,8 @@ impl Legacy {
     pub fn qr(&mut self) -> Result<String> {
         let session = self.create(QR)?;
         Ok(format!(
-            "deckbridge://pair?h=127.0.0.1&p={}&v=1&sid={}",
+            "deckbridge://pair?h={}&p={}&v=1&sid={}",
+            self.address().ip(),
             self.port(),
             session["session_id"].as_str().unwrap()
         ))
@@ -222,15 +275,12 @@ impl Legacy {
         let token = format!("pt_{}", URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()));
         let mut record = json!({"mobile_device_id":s.body["mobile_device_id"],"mobile_display_name":s.display,"paired_at_ms":now()});
         if let Some(owner) = &self.state {
-            use std::io::Write;
-            let mut tmp = tempfile::NamedTempFile::new_in(&owner.folder)?;
             record["pair_token"] = token.clone().into();
-            tmp.write_all(&serde_json::to_vec(&record)?)?;
-            tmp.as_file().sync_all()?;
-            tmp.persist(owner.folder.join("paired_device.json"))?;
+            write_record(owner, &record)?;
             record.as_object_mut().unwrap().remove("pair_token");
         }
         self.paired = Some(record);
+        self.saved_peer = None;
         self.media = false;
         self.audio = false;
         self.shortcuts = false;
@@ -273,6 +323,11 @@ impl Legacy {
                 .is_some_and(|(a, b)| bool::from(a.as_bytes().ct_eq(b.as_bytes())));
         let err = crate::state::error;
         let discovery = self.pairing_port.is_none();
+        if !self.binding.http.ip().is_loopback()
+            && (path.starts_with("/api/") || path.starts_with("/v1/pairing/host/"))
+        {
+            return err(403, "local_operator_required");
+        }
         if method == Method::GET {
             if path == "/v1/pairing/host/status" {
                 return (
@@ -314,7 +369,7 @@ impl Legacy {
                     .and_then(|v| v["mobile_display_name"].as_str());
                 return (
                     200,
-                    json!({"state":status,"device_name":name,"lan_ip":"127.0.0.1","port":self.port(),
+                    json!({"state":status,"device_name":name,"lan_ip":self.address().ip(),"port":self.port(),
                         "udp_ok":discovery,"last_actions":self.recent,"last_action_ago":age,
                         "accessibility_ok":crate::input::allowed(),"version":crate::studio::VERSION,
                         "update":{"update_available":null,"latest_version":null,"download_url":null}}),
@@ -443,9 +498,64 @@ impl Legacy {
         err(404, "not_found")
     }
 }
+fn write_record(owner: &crate::state::Owner, record: &Value) -> Result<()> {
+    use std::io::Write;
+    let mut tmp = tempfile::NamedTempFile::new_in(&owner.folder)?;
+    tmp.write_all(&serde_json::to_vec(record)?)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(owner.folder.join("paired_device.json"))?;
+    Ok(())
+}
+
+fn private_peer(ip: &Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_private()
+        || (ip.octets()[0] == 100 && (64..=127).contains(&ip.octets()[1]))
+}
+fn valid_serial(serial: &str) -> bool {
+    (1..=128).contains(&serial.len())
+        && serial
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+        && !serial.starts_with('-')
+}
+fn verified_forward(output: &str, serial: &str) -> bool {
+    let mut mappings = output
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .filter(|row| row.get(1) == Some(&"tcp:8767"));
+    valid_serial(serial)
+        && mappings
+            .next()
+            .is_some_and(|row| row == [serial, "tcp:8767", "tcp:8767"])
+        && mappings.next().is_none()
+}
+async fn check_forward(serial: &str) -> Result<()> {
+    use std::process::Stdio;
+    let adb = ["/opt/homebrew/bin/adb", "/usr/local/bin/adb"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).is_file())
+        .context("ADB no disponible")?;
+    let output = tokio::time::timeout(
+        Duration::from_secs(4),
+        tokio::process::Command::new(adb)
+            .args(["-s", serial, "forward", "--list"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await??;
+    ensure!(
+        output.status.success() && verified_forward(std::str::from_utf8(&output.stdout)?, serial),
+        "ADB no verificado"
+    );
+    Ok(())
+}
 pub type Shared = Arc<Mutex<Legacy>>;
-pub async fn run_local(
+pub async fn run_classic(
     folder: &std::path::Path,
+    binding: Classic,
     pairing_only: bool,
     ready: impl FnOnce(Shared),
     stop: tokio::sync::oneshot::Receiver<()>,
@@ -458,34 +568,49 @@ pub async fn run_local(
         }));
         ready(state.clone());
         tokio::select! {
-            result=axum::serve(tcp,router(state))=>result?,
+            result=axum::serve(tcp,router(state).into_make_service_with_connect_info::<SocketAddr>())=>result?,
             _=stop=>{}
         }
         return Ok(());
     }
-    let tcp = tokio::net::TcpListener::bind("127.0.0.1:8765").await?;
-    let udp = UdpSocket::bind("127.0.0.1:8766").await?;
+    let binding = binding.validate()?;
+    let tcp = tokio::net::TcpListener::bind(binding.http).await?;
+    // Broadcast packets target the subnet, not the interface unicast address.
+    let udp_ip = if binding.http.ip().is_loopback() {
+        *binding.http.ip()
+    } else {
+        Ipv4Addr::UNSPECIFIED
+    };
+    let udp = UdpSocket::bind((udp_ip, binding.udp)).await?;
     let state = Arc::new(Mutex::new(Legacy::open(crate::state::Owner::acquire(
         folder,
     )?)?));
     let (control, receiver) = tokio::sync::watch::channel(None);
-    state.lock().unwrap().bridge = Some(control);
+    {
+        let mut db = state.lock().unwrap();
+        db.binding = binding;
+        db.bridge = Some(control);
+    }
     ready(state.clone());
     tokio::select! {
         result=bridge_loop(state.clone(),receiver)=>result?,
-        result=axum::serve(tcp,router(state.clone()))=>result?,
-        result=discover(udp,8765)=>result?,
+        result=axum::serve(tcp,router(state.clone()).into_make_service_with_connect_info::<SocketAddr>())=>result?,
+        result=discover(udp,binding.http)=>result?,
         _=stop=>{}
     }
     Ok(())
 }
 async fn request(
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     State(s): State<Shared>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    if !matches!(peer,SocketAddr::V4(p) if p.ip().is_private() || p.ip().is_loopback()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let data = if body.is_empty() {
         json!({})
     } else {
@@ -512,15 +637,30 @@ pub fn router(state: Shared) -> Router {
         .layer(DefaultBodyLimit::max(32768))
         .with_state(state)
 }
-pub async fn discover(socket: UdpSocket, port: u16) -> Result<()> {
-    ensure!(socket.local_addr()?.ip().is_loopback(), "loopback only");
+async fn discover(socket: UdpSocket, http: SocketAddrV4) -> Result<()> {
     let mut buffer = [0; 512];
     loop {
         let (size, peer) = socket.recv_from(&mut buffer).await?;
-        if peer.ip().is_loopback() && buffer[..size].starts_with(MAGIC) {
-            let reply = json!({"ok":true,"ip":Ipv4Addr::LOCALHOST,"port":port,"agent_os":os()});
-            socket.send_to(reply.to_string().as_bytes(), peer).await?;
+        if !buffer[..size].starts_with(MAGIC) {
+            continue;
         }
+        let SocketAddr::V4(from) = peer else { continue };
+        if http.ip().is_loopback() {
+            if !from.ip().is_loopback() {
+                continue;
+            }
+        } else {
+            if !from.ip().is_private() {
+                continue;
+            }
+            // UDP connect selects a route without sending a probe packet.
+            let route = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+            if route.connect(peer).is_err() || route.local_addr()?.ip() != *http.ip() {
+                continue;
+            }
+        }
+        let reply = json!({"ok":true,"ip":http.ip(),"port":http.port(),"agent_os":os()});
+        socket.send_to(reply.to_string().as_bytes(), peer).await?;
     }
 }
 pub async fn serve(pairing_only: bool) -> Result<()> {
@@ -571,8 +711,8 @@ pub async fn serve(pairing_only: bool) -> Result<()> {
         Ok::<_, anyhow::Error>(())
     });
     tokio::select! {
-        result=axum::serve(tcp,router(state))=>result?,
-        result=async {discover(udp.unwrap(),8765).await}, if !pairing_only=>result?,
+        result=axum::serve(tcp,router(state).into_make_service_with_connect_info::<SocketAddr>())=>result?,
+        result=async {discover(udp.unwrap(),Classic::default().http).await}, if !pairing_only=>result?,
         result=console=>result??,
     }
     Ok(())
@@ -684,6 +824,15 @@ async fn bridge_session(
     token: &str,
     backoff: &mut u64,
 ) -> Result<()> {
+    let serial = state.lock().unwrap().adb_serial.clone();
+    if let Some(serial) = serial
+        && check_forward(&serial).await.is_err()
+    {
+        let mut db = state.lock().unwrap();
+        db.stop_bridge();
+        db.bridge_status = "ADB no verificado · Revisa la serie y el reenvío 8767";
+        return Ok(());
+    }
     let health = exchange(address, token, "/health", String::new()).await?;
     ensure!(
         health["device"] == "android" && health["bridge_port"] == 8767,
@@ -724,7 +873,13 @@ async fn bridge_session(
                     db.bridge_active() && db.token.as_deref() == Some(token),
                     "bridge stopped"
                 );
-                db.bridge_status = "Conectado";
+                db.bridge_status = if let SocketAddr::V4(addr) = address
+                    && db.remember_peer(*addr.ip()).is_err()
+                {
+                    "Conectado · No se pudo guardar el destino"
+                } else {
+                    "Conectado"
+                };
             }
             let reply = tokio::select! {
                 response=&mut poll=>response?,
@@ -786,8 +941,9 @@ async fn desktop_test_releases_its_only_listener_and_never_enables_actions() -> 
     let dir = tempfile::tempdir()?;
     for _ in 0..2 {
         let (stop, exit) = tokio::sync::oneshot::channel();
-        run_local(
+        run_classic(
             dir.path(),
+            Classic::default(),
             true,
             |shared| {
                 let mut db = shared.lock().unwrap();
@@ -932,6 +1088,88 @@ fn claim_requires_local_approval_and_matches_device() {
 }
 
 #[test]
+fn classic_lan_uses_selected_ip_and_keeps_operator_routes_private() -> Result<()> {
+    for invalid in ["0.0.0.0:8765", "203.0.113.10:8765", "192.168.1.5:0"] {
+        assert!(
+            Classic {
+                http: invalid.parse()?,
+                udp: 8766
+            }
+            .validate()
+            .is_err()
+        );
+    }
+    let mut db = Legacy {
+        binding: Classic {
+            http: "192.168.1.5:29000".parse()?,
+            udp: 29001,
+        }
+        .validate()?,
+        ..Default::default()
+    };
+    assert!(
+        db.qr()?
+            .starts_with("deckbridge://pair?h=192.168.1.5&p=29000&v=1&sid=")
+    );
+    for path in [
+        "/api/status",
+        "/v1/pairing/host/status",
+        "/v1/pairing/host/qr-sessions",
+    ] {
+        assert_eq!(
+            db.route(path, Method::GET, &HeaderMap::new(), &json!({})).0,
+            403
+        );
+    }
+    assert_eq!(
+        db.route(
+            "/action",
+            Method::POST,
+            &HeaderMap::new(),
+            &json!({"type":"test_echo"})
+        )
+        .0,
+        401
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn custom_discovery_ignores_unrelated_datagrams() -> Result<()> {
+    let socket = UdpSocket::bind("127.0.0.1:0").await?;
+    let addr = socket.local_addr()?;
+    let peer = UdpSocket::bind("127.0.0.1:0").await?;
+    let worker = tokio::spawn(discover(socket, "127.0.0.1:29002".parse()?));
+    let mut buf = [0; 512];
+    peer.send_to(b"unrelated", addr).await?;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), peer.recv_from(&mut buf))
+            .await
+            .is_err()
+    );
+    peer.send_to(MAGIC, addr).await?;
+    let (size, source) =
+        tokio::time::timeout(Duration::from_secs(3), peer.recv_from(&mut buf)).await??;
+    assert_eq!(source, addr);
+    assert_eq!(
+        deck_core::parse(&buf[..size])?,
+        json!({"ok":true,"ip":"127.0.0.1","port":29002,"agent_os":os()})
+    );
+    worker.abort();
+    Ok(())
+}
+
+#[test]
+fn adb_requires_one_exact_usb_mapping() {
+    let listing = "ABC tcp:8767 tcp:8767\n";
+    assert!(verified_forward(listing, "ABC"));
+    assert!(!verified_forward(listing, "DEF"));
+    assert!(!verified_forward("ABC tcp:8767 tcp:1234", "ABC"));
+    assert!(!verified_forward(&listing.repeat(2), "ABC"));
+    assert!(!verified_forward("-d tcp:8767 tcp:8767", "-d"));
+}
+
+#[test]
 fn pairing_survives_only_in_selected_preview_folder() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let open = || Legacy::open(crate::state::Owner::acquire(dir.path())?);
@@ -941,12 +1179,17 @@ fn pairing_survives_only_in_selected_preview_folder() -> Result<()> {
     db.media = true;
     db.shortcuts = true;
     db.audio = true;
+    let peer = "192.168.1.6".parse()?;
+    db.remember_peer(peer)?;
     let old = db.token.take();
     drop(db);
     let mut restored = open()?;
     assert!(restored.paired() && restored.token == old);
+    assert_eq!(restored.saved_peer, Some(peer));
+    assert!(!restored.bridge_active());
     assert!(!restored.media && !restored.shortcuts && !restored.audio);
     restored.unpair()?;
+    assert!(restored.saved_peer.is_none());
     drop(restored);
     assert!(!open()?.paired());
     Ok(())
