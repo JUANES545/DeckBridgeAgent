@@ -17,6 +17,7 @@ slint::slint! {
         min-width: 760px; min-height: 530px;
         preferred-width: 920px; preferred-height: 640px;
         in property <[string]> pads;
+        in property <[image]> artwork;
         in property <[string]> knobs;
         in property <int> columns;
         in property <int> page;
@@ -89,7 +90,7 @@ slint::slint! {
                             width: grid.side - 6px; height: self.width;
                             x: mod(i,root.columns)*grid.side;
                             y: floor(i / root.columns)*grid.side;
-                            text: pad; primary: root.selected == i;
+                            text: pad; primary: root.selected == i; icon:root.artwork[i];
                             accessible-label: "Botón " + (i+1) + ": " + pad;
                             clicked => {root.command("select",i);}
                         }
@@ -171,6 +172,21 @@ impl View {
             .into(),
         );
         ui.set_pads(labels(&page["buttons"]));
+        let icons = page["buttons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| {
+                match b["iconToken"]
+                    .as_str()
+                    .filter(|v| v.starts_with("data:image/png;"))
+                {
+                    Some(data) => service::artwork(&deck_core::image(data, 256)?),
+                    None => Ok(slint::Image::default()),
+                }
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ui.set_artwork(ModelRc::new(VecModel::from(icons)));
         ui.set_knobs(labels(&deck["knobs"]));
         ui.set_page(self.page as i32);
         ui.set_pages(pages.len() as i32);
@@ -192,7 +208,14 @@ impl View {
         self.original = (label, serde_json::to_string_pretty(&item)?);
         ui.set_label(self.original.0.as_str().into());
         ui.set_properties(self.original.1.as_str().into());
-        ui.set_message("Sin conexión · Solo edición local".into());
+        ui.set_message(
+            if ui.get_online() {
+                "Studio activo · Editar no ejecuta acciones"
+            } else {
+                "Sin conexión · Solo edición local"
+            }
+            .into(),
+        );
         Ok(())
     }
     fn pending(&self, ui: &Studio) -> bool {
@@ -207,7 +230,8 @@ impl View {
                 }
                 return Ok(());
             }
-            let mut item = parse(ui.get_properties().as_bytes())?;
+            let raw = ui.get_properties();
+            let mut item = parse(raw.as_bytes())?;
             let label = ui.get_label().to_string();
             let key = if self.selected == 39 { "name" } else { "label" };
             item.as_object_mut()

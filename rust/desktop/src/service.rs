@@ -8,6 +8,29 @@ use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem},
 };
 
+pub fn artwork(raw: &[u8]) -> Result<Image> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(raw));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info()?;
+    let mut data = vec![0; reader.output_buffer_size().context("invalid PNG size")?];
+    let frame = reader.next_frame(&mut data)?;
+    let mut pixels = SharedPixelBuffer::<slint::Rgba8Pixel>::new(frame.width, frame.height);
+    for (src, dst) in data
+        .chunks_exact(frame.color_type.samples())
+        .zip(pixels.make_mut_bytes().chunks_exact_mut(4))
+    {
+        let color = match src {
+            [g] => [*g, *g, *g, 255],
+            [g, a] => [*g, *g, *g, *a],
+            [r, g, b] => [*r, *g, *b, 255],
+            [r, g, b, a] => [*r, *g, *b, *a],
+            _ => anyhow::bail!("unsupported PNG"),
+        };
+        dst.copy_from_slice(&color);
+    }
+    Ok(Image::from_rgba8(pixels))
+}
+
 fn ask(msg: &str) -> bool {
     rfd::MessageDialog::new()
         .set_title("DeckBridge Studio")
@@ -46,9 +69,21 @@ enum Event {
     Failed,
 }
 pub struct Runtime {
-    _timer: slint::Timer,
+    timer: Option<slint::Timer>,
     pub tray: Rc<RefCell<Option<TrayIcon>>>,
+    running: Rc<RefCell<Option<Running>>>,
+    worker: Worker,
     _folder: tempfile::TempDir,
+}
+type Worker = Rc<RefCell<Option<std::thread::JoinHandle<()>>>>;
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        self.timer.take();
+        self.running.borrow_mut().take();
+        if let Some(handle) = self.worker.borrow_mut().take() {
+            let _ = handle.join();
+        }
+    }
 }
 fn start_tray() -> Result<TrayIcon> {
     let menu = Menu::new();
@@ -74,6 +109,9 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
     let folder = tempfile::tempdir()?;
     let path = folder.path().to_owned();
     let running = Rc::new(RefCell::new(None::<Running>));
+    let owner = running.clone();
+    let worker = Rc::new(RefCell::new(None));
+    let task = worker.clone();
     let pending = Rc::new(std::cell::Cell::new(false));
     let (tx, rx) = mpsc::channel();
     let weak = ui.as_weak();
@@ -98,18 +136,18 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 if !ask(&format!("¿Activar HTTPS en {ip}:8768? No se modificarán las reglas de red.")){return Ok(());}
                 busy.set(true);
                 let tx=tx.clone();let path=path.clone();
-                std::thread::spawn(move||{
+                *task.borrow_mut()=Some(std::thread::spawn(move||{
                     let outcome=(||->Result<()>{
                         let rt=tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
                         rt.block_on(async{
-                            let host=Listener::bind((ip,8768).into(),&path).await?;
+                            let host=Listener::bind(std::net::SocketAddrV4::new(ip,8768),&path).await?;
                             let service=Running{store:host.state.clone(),addr:host.addr,stop:host.shutdown.clone(),client_revision:String::new()};
                             if tx.send(Event::Started(service)).is_err(){return Ok(());}
                             host.serve().await
                         })
                     })();
                     let _=tx.send(if outcome.is_ok(){Event::Stopped}else{Event::Failed});
-                });
+                }));
                 return Ok(());
             }
             let host=live.as_ref().context("Studio detenido")?;
@@ -238,8 +276,10 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
         },
     );
     Ok(Runtime {
-        _timer: timer,
+        timer: Some(timer),
         tray,
+        running: owner,
+        worker,
         _folder: folder,
     })
 }

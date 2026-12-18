@@ -64,6 +64,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: deckbridge-rust-preview-${{ matrix.os }}
-          path: native-preview
+          path: ${{ runner.os == 'macOS' && 'DeckBridge-Preview-macOS.zip' || 'native-preview' }}
           retention-days: 7
           if-no-files-found: error
