@@ -50,11 +50,15 @@ class StudioServer(ThreadingHTTPServer):
         self.peer = peer
         self.profile_sync = not peer or test_sync
         self.folder = folder
-        self.context, host_id = identity(folder, address[0])
-        self.state = StudioState(folder, host_id)
         self.catalog = {} if peer else desktop.policy(folder)
         self.slots = threading.BoundedSemaphore(16)
         super().__init__(address, StudioHandler)
+
+    def server_activate(self):
+        # Never pin a mistyped phone address or a busy port on first launch.
+        self.context, host_id = identity(self.folder, self.server_address[0])
+        self.state = StudioState(self.folder, host_id)
+        super().server_activate()
 
     def verify_request(self, request, client_address):
         return (not self.peer or client_address[0] == self.peer) and self.slots.acquire(blocking=False)

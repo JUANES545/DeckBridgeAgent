@@ -16,6 +16,20 @@ import studio_desktop as desktop
 from studio_state import StudioState
 
 
+def test_failed_first_bind_does_not_pin_unusable_address(tmp_path, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(studio.StudioServer, "server_bind", Mock(side_effect=OSError("not assigned")))
+        with pytest.raises(OSError, match="not assigned"):
+            studio.StudioServer(("192.168.0.55", 8768), tmp_path)
+    assert not (tmp_path / "identity.pem").exists()
+    with studio.StudioServer(("127.0.0.1", 0), tmp_path) as host:
+        original = host.state.host_id
+    with pytest.raises(ValueError, match=r"127\.0\.0\.1"):
+        studio.identity(tmp_path, "192.168.0.55")
+    with studio.StudioServer(("127.0.0.1", 0), tmp_path) as host:
+        assert host.state.host_id == original
+
+
 def test_tls_pair_status_receipts_and_revocation(tmp_path, monkeypatch):
     dispatch = Mock()
     monkeypatch.setattr(desktop, "dispatch", dispatch)

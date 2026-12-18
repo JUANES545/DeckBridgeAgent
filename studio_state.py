@@ -51,8 +51,10 @@ def identity(folder: Path, address: str) -> tuple[ssl.SSLContext, str]:
     context.load_cert_chain(path)
     cert = x509.load_pem_x509_certificate(path.read_bytes())
     addresses = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    if ipaddress.ip_address(address) not in addresses.get_values_for_type(x509.IPAddress):
-        raise ValueError("This identity belongs to another IP. Use its original IP or a separate state directory.")
+    saved = addresses.get_values_for_type(x509.IPAddress)
+    if ipaddress.ip_address(address) not in saved:
+        raise ValueError(f"La identidad de Studio corresponde a {saved[0] if saved else 'otra IP'}. "
+                         "Usa la dirección original o un directorio de estado distinto.")
     return context, cert.fingerprint(hashes.SHA256()).hex()
 
 

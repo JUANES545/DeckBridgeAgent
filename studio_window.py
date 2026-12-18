@@ -1,6 +1,8 @@
 """Local-only Studio controls; the HTTP API cannot grant or withdraw consent."""
 import hashlib
+import ipaddress
 import json
+import math
 import queue
 import sqlite3
 import sys
@@ -50,7 +52,8 @@ def launch(*, allow_legacy: bool) -> bool:
     pane = ttk.Frame(root, padding=20)
     pane.pack(fill="both", expand=True)
     ttk.Label(pane, text="Studio · HTTPS", font="TkHeadingFont").pack(anchor="w")
-    ttk.Label(pane, text="Desactivado. Escribe la IPv4 local de la LAN o de Tailscale.",
+    ttk.Label(pane, text="Sin conexión. Usa la IPv4 de este equipo, no la del teléfono. "
+              "Conecta ambos a la misma red privada o a Tailscale.",
               wraplength=420).pack(anchor="w", pady=(4, 12))
     ttk.Label(pane, text="IPv4 de este equipo · puerto 8768").pack(anchor="w")
     address = ttk.Entry(pane, width=36)
@@ -60,8 +63,14 @@ def launch(*, allow_legacy: bool) -> bool:
 
     def activate():
         ip = address.get().strip()
-        if not ip:
-            messagebox.showerror("Studio", "Indica una IPv4 para activar Studio.", parent=root)
+        try:
+            local = ipaddress.IPv4Address(ip)
+        except ValueError:
+            messagebox.showerror("Studio", "Escribe solo la IPv4, sin https:// ni puerto.", parent=root)
+            return
+        if local.is_loopback:
+            messagebox.showerror("Studio", "El teléfono no puede usar la dirección local 127.x. "
+                                 "Usa la IPv4 de la red privada o de Tailscale.", parent=root)
             return
         root.withdraw()
         try:
@@ -81,6 +90,7 @@ def launch(*, allow_legacy: bool) -> bool:
             root.destroy()
 
     ttk.Button(pane, text="Activar Studio", command=activate).pack(fill="x", pady=4)
+    address.bind("<Return>", lambda event: activate())
     def edit_offline():
         from studio_editor import open_editor
         editor = open_editor(root, state_dir())
@@ -115,6 +125,14 @@ def show(host, owner=None):
     row.pack(fill="x")
 
     def pair():
+        with state.lock:
+            if state.invitation and state.invitation[1] > time.monotonic():
+                state.invitation = None
+                image.configure(image="")
+                image.photo = None
+                buttons[0].configure(text="Vincular")
+                status.configure(text="Invitación cancelada. El código anterior ya no funciona.")
+                return
         if not messagebox.askokcancel("Vincular teléfono", "Quien escanee el QR podrá vincularse. "
                                      "Muéstralo solo a tu teléfono. Caduca en dos minutos.", parent=root):
             return
@@ -124,6 +142,7 @@ def show(host, owner=None):
             code.add_data(uri)
             image.photo = ImageTk.PhotoImage(code.make_image().convert("RGB"))
             image.configure(image=image.photo)
+            buttons[0].configure(text="Cancelar QR")
         except (ValueError, tk.TclError) as exc:
             with state.lock:
                 state.invitation = None
@@ -201,7 +220,7 @@ def show(host, owner=None):
     def refresh():
         paired = state.paired()
         invitation = state.invitation
-        remaining = int(invitation[1] - time.monotonic()) if invitation else 0
+        remaining = math.ceil(invitation[1] - time.monotonic()) if invitation else 0
         shared = state.config is not None
         last = state.last_contact
         ago = f"Hace {int(time.monotonic() - last)} s" if last is not None else "Sin solicitudes autenticadas"
@@ -217,7 +236,16 @@ def show(host, owner=None):
         if paired or remaining <= 0:
             image.configure(image="")
             image.photo = None
-        message = "Vinculado" if paired else (f"Escanea con DeckBridge · {remaining}s" if remaining > 0 else "Sin vincular")
+        if paired:
+            message = "Vinculado · Abre Equipos en Android para comprobar la conexión."
+        elif remaining > 0:
+            message = f"En Android, abre Equipos y escanea el QR. Compara la huella SHA-256. Quedan {remaining} s."
+        elif invitation:
+            message = "El QR caducó. Genera otro y comprueba la fecha y la hora en ambos dispositivos."
+        else:
+            message = "Sin vincular. Pulsa Vincular para mostrar un QR de un solo uso."
+        buttons[0].configure(text="Cancelar QR" if remaining > 0 else "Vincular")
+        status.configure(wraplength=420)
         status.configure(text=message + (" · Perfil disponible" if shared else ""))
         for button, enabled in zip(buttons, (not paired, paired, paired, shared)):
             button.configure(state="normal" if enabled else "disabled")
