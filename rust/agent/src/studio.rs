@@ -154,16 +154,10 @@ fn request(
         return Ok(response(error(401, "unauthorized")));
     }
     let mut policy = crate::platform::catalog(&state.owner.folder)?;
-    if state.media {
-        policy["media"] = true.into();
-    }
-    if state.shortcuts {
-        policy["shortcuts"] = true.into();
-    }
-    if state.audio {
-        policy["audio"] = true.into();
-        policy["mixer"] = true.into();
-    }
+    policy["media"] = state.media.into();
+    policy["shortcuts"] = state.shortcuts.into();
+    policy["audio"] = state.audio.into();
+    policy["mixer"] = state.audio.into();
     if get {
         if route == "config" {
             return Ok(match &state.shared {

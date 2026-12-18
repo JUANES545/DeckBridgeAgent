@@ -237,9 +237,9 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                     "pair"=>{ui.set_qr(qr(&db.qr()?)?);ui.set_inviting(true);}
                     "accept"|"reject"=>db.respond(&code,cmd=="accept")?,
                     "forget"=>db.unpair()?,
-                    "shortcuts" if db.paired()=>db.shortcuts=!ui.get_shortcuts(),
-                    "media" if db.paired()=>db.media=!ui.get_media(),
-                    "audio" if db.paired()=>db.audio=!ui.get_audio(),
+                    "shortcuts" if db.paired() => db.shortcuts = !ui.get_shortcuts(),
+                    "media" if db.paired() => db.media = !ui.get_media(),
+                    "audio" if db.paired() => db.audio = !ui.get_audio(),
                     _=>anyhow::bail!("Opción no disponible"),
                 }
                 return Ok(());
@@ -278,9 +278,16 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
                 "forget"=>state.forget()?,
                 "media"|"shortcuts"|"audio"=>{
                     ensure!(state.paired()?,"Vincula un teléfono primero");
-                    if cmd=="media"{state.media=!ui.get_media();ui.set_media(state.media);}
-                    else if cmd=="shortcuts"{state.shortcuts=!ui.get_shortcuts();ui.set_shortcuts(state.shortcuts);}
-                    else{state.audio=!ui.get_audio();ui.set_audio(state.audio);}
+                    if cmd == "media" {
+                        state.media = !ui.get_media();
+                        ui.set_media(state.media);
+                    } else if cmd == "shortcuts" {
+                        state.shortcuts = !ui.get_shortcuts();
+                        ui.set_shortcuts(state.shortcuts);
+                    } else {
+                        state.audio = !ui.get_audio();
+                        ui.set_audio(state.audio);
+                    }
                 }
                 "withdraw"=>state.publish(None)?,
                 "share"=>{
@@ -440,6 +447,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>) -> Result<Runtime> {
         timer: Some(timer),
         tray,
         running: owner,
+        local_stop,
         worker,
         _folder: folder,
     })

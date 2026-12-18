@@ -70,6 +70,11 @@ def exercise(folder):
         call("pair", invite, expected=403)
         call("status", token="invalid", expected=401)
         assert call("status", token=token)["host_id"] == pin
+        catalog = folder / "catalog.json"
+        catalog.write_text('{"audio":true,"mixer":true}', encoding="utf-8")
+        denied = {"id": str(uuid.uuid4()), "action": {"type": "volume_set", "volume": 101}}
+        assert call("action", denied, token, 403)["error"] == "not_allowed"
+        catalog.unlink()
         proposal = {"base_revision": None, "profile": oracle.example("Demo 💡")}
         revision = call("config", proposal, token, 202)["revision"]
         assert revision == hashlib.sha256(oracle.encode(proposal["profile"])).hexdigest()
