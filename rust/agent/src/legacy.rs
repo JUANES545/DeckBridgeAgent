@@ -421,17 +421,20 @@ impl Legacy {
                 };
                 self.last_result = Some(result.0);
                 let (h, m, s) = time::OffsetDateTime::now_utc().to_hms();
-                let kind = match data["type"].as_str() {
-                    Some(
-                        t @ ("test_echo"
-                        | "key"
-                        | "combo"
-                        | "media"
-                        | "audio_output_select"
-                        | "volume_set"),
-                    ) => t,
-                    _ => "other",
-                };
+                let kind = data["type"]
+                    .as_str()
+                    .filter(|t| {
+                        matches!(
+                            *t,
+                            "test_echo"
+                                | "key"
+                                | "combo"
+                                | "media"
+                                | "audio_output_select"
+                                | "volume_set"
+                        )
+                    })
+                    .unwrap_or("other");
                 self.recent.insert(0,json!({"time":format!("{h:02}:{m:02}:{s:02}"),"type":kind,"detail":"","ok":result.0==200}));
                 self.recent.truncate(10);
                 return result;

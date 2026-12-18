@@ -44,6 +44,8 @@ with subprocess.Popen([binary, "--classic-fixture"], text=True, stdin=subprocess
         assert status["state"] == "connected" and status["device_name"] == "Android"
         assert [a["ok"] for a in status["last_actions"]] == [False, True]
         assert token not in json.dumps(status)
+        request("/action", {"type": "unrecognized-input"}, token, 403)
+        assert request("/api/status")["last_actions"][0]["type"] == "other"
         for route in ("/api/forget", "/api/pair", "/v1/pairing/host/respond", "/v1/pairing/host/unpair"):
             assert request(route, {}, token, 403)["error"] == "local_operator_required"
         assert request("/health", token=token)["pairing"]["pair_token_valid"]
