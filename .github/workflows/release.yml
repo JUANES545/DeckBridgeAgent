@@ -261,7 +261,8 @@ jobs:
           $setup = Get-Item 'DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe'
           $install = Start-Process $setup.FullName -ArgumentList "/CURRENTUSER /VERYSILENT /NORESTART /SUPPRESSMSGBOXES /DIR=`"$folder`"" -PassThru -Wait
           if ($install.ExitCode -ne 0) { throw "Setup exit $($install.ExitCode)" }
-          $process = [System.Diagnostics.Process]::Start("$folder\DeckBridge.exe", '--desktop-test')
+          $process = Start-Process "$folder\DeckBridge.exe" -ArgumentList '--desktop-test' -PassThru
+          $null = $process.Handle
           if (!$process.WaitForExit(150000)) { throw 'Preview did not close' }
           if (Test-Path "$env:RUNNER_TEMP\companion-stderr.txt") {
             Get-Content "$env:RUNNER_TEMP\companion-stderr.txt" -Tail 40

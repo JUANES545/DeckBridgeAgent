@@ -986,6 +986,10 @@ def _run_loopback_test(*, desktop: bool = False) -> None:
 
 def main() -> None:
     global _single_instance_mutex
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8", errors="replace")
     if "--desktop-test" in sys.argv[1:]:
         if sys.argv[1:] != ["--desktop-test"]:
             raise SystemExit("Usage: DeckBridge.exe --desktop-test")
@@ -1014,15 +1018,6 @@ def main() -> None:
         if _ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
             import sys as _sys
             _sys.exit(0)
-
-    # Windows consoles default to cp1252; reconfigure to UTF-8 so the banner
-    # and operator menu render correctly regardless of the system code page.
-    if sys.platform == "win32":
-        import io
-        if hasattr(sys.stdout, "buffer"):
-            sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
-        if hasattr(sys.stderr, "buffer"):
-            sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
 
     configure_logging()
     from session_file_log import start_session_file_log

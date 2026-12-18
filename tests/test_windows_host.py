@@ -1,4 +1,5 @@
 import ctypes
+import io
 import json
 import sys
 from http.client import HTTPConnection
@@ -34,11 +35,13 @@ def test_companion_is_lazy_and_reopens_after_native_close(monkeypatch):
     second.close.assert_called_once()
 
 
-def test_desktop_preview_runs_real_http_under_tray_without_lan(monkeypatch):
+@pytest.mark.parametrize("redirected", [True, False])
+def test_desktop_preview_runs_real_http_under_tray_without_lan(monkeypatch, redirected):
     import windows_tray
     monkeypatch.setattr(sys, "argv", ["DeckBridge.exe", "--desktop-test"])
     monkeypatch.setattr(sys, "stderr", None)
-    monkeypatch.setattr(sys, "stdout", None)
+    stream = io.TextIOWrapper(io.BytesIO(), encoding="cp1252") if redirected else None
+    monkeypatch.setattr(sys, "stdout", stream)
     never = Mock(side_effect=AssertionError("unexpected system operation"))
     monkeypatch.setattr(server, "_maybe_prompt_windows_firewall_inbound", never)
     monkeypatch.setattr(server, "start_discovery_responder", never)
