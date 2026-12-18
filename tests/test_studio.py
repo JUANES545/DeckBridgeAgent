@@ -216,6 +216,16 @@ def test_platform_status_does_not_request_foreground_without_opt_in(monkeypatch)
     assert desktop.status({"active_app": True})["active_app"] == "test.app"
 
 
+def test_echo_status_never_loads_native_sensors(monkeypatch):
+    sensor = Mock(side_effect=AssertionError("unexpected desktop access"))
+    for name in ("volume", "active_app", "playback", "keyboard_available", "obs", "mixer"):
+        monkeypatch.setattr(desktop, name, sensor)
+    snapshot = desktop.status({"active_app": True, "obs": {}, "mixer": True}, integration=True)
+    sensor.assert_not_called()
+    assert snapshot["capabilities"] == ["test_echo"]
+    assert snapshot["volume"] is snapshot["muted"] is snapshot["playback"] is None
+
+
 @pytest.mark.skipif(sys.platform not in ("darwin", "win32"), reason="Native desktop adapters")
 @pytest.mark.parametrize("sample", json.loads(
     (Path(__file__).parent / "fixtures" / "studio-active-apps.json").read_bytes()

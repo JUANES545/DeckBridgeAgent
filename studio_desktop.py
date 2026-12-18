@@ -2,12 +2,16 @@
 from __future__ import annotations
 
 import asyncio
+import atexit
 import ctypes
 import json
 import logging
+import multiprocessing
 import re
 import subprocess
 import sys
+import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -93,19 +97,85 @@ def volume(level: int | None = None) -> tuple[int, bool]:
     return int(value), muted == "true"
 
 
-async def _windows_playback():
+async def _windows_playback(channel):
     from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessionManager as Manager
-    manager = await asyncio.wait_for(Manager.request_async(), timeout=2)
-    session = manager.get_current_session()
-    if session:
-        name = session.get_playback_info().playback_status.name.lower()
-        return name if name in ("playing", "paused", "stopped") else None
-    return None
+    manager = None
+    while await asyncio.to_thread(channel.poll, 60):
+        if not channel.recv():
+            return
+        try:
+            if manager is None:
+                manager = await asyncio.wait_for(Manager.request_async(), timeout=2)
+            session = manager.get_current_session()
+            name = session.get_playback_info().playback_status.name.lower() if session else None
+            channel.send(name if name in ("playing", "paused", "stopped") else None)
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            logging.warning("Windows playback unavailable (%s)", type(exc).__name__)
+            manager = None
+            channel.send(None)
+
+
+def _playback_worker(channel):
+    try:
+        with channel:
+            asyncio.run(_windows_playback(channel))
+    except (EOFError, BrokenPipeError):
+        return
+
+
+class PlaybackReader:
+    """Keep WinRT on one event loop, outside the HTTPS process and its request threads."""
+
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.process = None
+        self.channel = None
+        self.retry_at = 0.0
+
+    def close(self):
+        with self.lock:
+            if self.channel is not None:
+                self.channel.close()
+                self.channel = None
+            if self.process is not None:
+                self.process.join(timeout=1)
+                if self.process.is_alive():
+                    self.process.terminate()
+                    self.process.join(timeout=1)
+                self.process.close()
+                self.process = None
+
+    def read(self):
+        with self.lock:
+            if time.monotonic() < self.retry_at:
+                return None
+            try:
+                if self.process is None or not self.process.is_alive():
+                    self.close()
+                    ctx = multiprocessing.get_context("spawn")
+                    self.channel, child = ctx.Pipe()
+                    with child:
+                        process = ctx.Process(target=_playback_worker, args=(child,), daemon=True)
+                        process.start()
+                        self.process = process
+                self.channel.send(True)
+                if not self.channel.poll(3):
+                    raise TimeoutError
+                return self.channel.recv()
+            except (EOFError, OSError, RuntimeError) as exc:
+                self.close()
+                self.retry_at = time.monotonic() + 30
+                logging.warning("Playback worker disconnected (%s); retry in 30 s", type(exc).__name__)
+                return None
+
+
+_reader = PlaybackReader()
+atexit.register(_reader.close)
 
 
 def playback():
     if sys.platform == "win32":
-        return asyncio.run(_windows_playback())
+        return _reader.read()
     # Avoid Apple Events prompts or starting a player just to poll it.
     return None
 
@@ -139,6 +209,11 @@ def launch_path(entry: dict) -> Path:
 
 
 def status(catalog: dict, *, integration=False) -> dict:
+    os_name = "windows" if sys.platform == "win32" else "darwin"
+    if integration:
+        return {"agent_os": os_name, "capabilities": ["test_echo"], "volume": None,
+                "muted": None, "playback": None, "active_app": None, "apps": [],
+                "obs_hotkeys": [], "obs": None, "mixer": []}
     capabilities = []
     apps, hotkeys = [], []
     for key, entry in catalog.get("apps", {}).items():
@@ -162,23 +237,21 @@ def status(catalog: dict, *, integration=False) -> dict:
     if player:
         capabilities.append("playback")
     foreground = None
-    if catalog.get("active_app") is True and not integration:
+    if catalog.get("active_app") is True:
         foreground = optional(active_app)
         capabilities.append("active_app")
     obs_state = None
     channels = []
-    if not integration and "obs" in catalog:
+    if "obs" in catalog:
         obs_state = optional(lambda: obs(catalog["obs"])) or {"connected": False, "scene": None,
                                                               "scenes": [], "recording": None, "streaming": None}
         if obs_state["scenes"]:
             capabilities.append("obs_scene")
-    if not integration and catalog.get("mixer") is True and sys.platform == "win32":
+    if catalog.get("mixer") is True and sys.platform == "win32":
         channels = optional(mixer) or []
         if channels:
             capabilities.append("mixer_set")
-    if integration:
-        apps, hotkeys, capabilities = [], [], ["test_echo"]
-    return {"agent_os": "windows" if sys.platform == "win32" else "darwin",
+    return {"agent_os": os_name,
             "capabilities": capabilities, "volume": level, "muted": muted, "playback": player,
             "active_app": foreground, "apps": apps, "obs_hotkeys": hotkeys, "obs": obs_state, "mixer": channels}
 
