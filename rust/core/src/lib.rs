@@ -13,6 +13,7 @@ use std::{
 };
 
 pub const LIMIT: usize = 1 << 20;
+pub mod editor;
 const MEDIA: &str =
     "media.vol_up media.vol_down media.mute media.play_pause media.prev_track media.next_track";
 const COMBO: &str = "copy paste cut search undo redo show_desktop snipping_overlay vscode_palette vscode_quick_open vscode_sidebar discord_mute discord_deafen discord_switch premiere_cut premiere_export premiere_save";

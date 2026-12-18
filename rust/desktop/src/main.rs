@@ -1,1 +1,264 @@
-fn main() {}
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+use anyhow::{Context, Result};
+use deck_core::{
+    editor::{Editor, starter},
+    parse,
+};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+slint::slint! {
+    import { Button, LineEdit, TextEdit, AboutSlint } from "std-widgets.slint";
+    export component Studio extends Window {
+        title: "DeckBridge · Rust Preview";
+        min-width: 760px; min-height: 530px;
+        preferred-width: 920px; preferred-height: 640px;
+        in property <[string]> pads;
+        in property <[string]> knobs;
+        in property <int> columns;
+        in property <int> page;
+        in property <int> pages;
+        in property <int> selected;
+        in property <string> heading;
+        in-out property <string> label;
+        in-out property <string> properties;
+        in-out property <string> message;
+        in-out property <bool> about;
+        callback command(string, int);
+        VerticalLayout {
+            padding: 16px; spacing: 12px;
+            HorizontalLayout {
+                Text { text: root.heading; font-weight: 700; font-size: 19px; overflow: elide; vertical-alignment: center; }
+                Button { text: "Abrir…"; clicked => {root.command("open",0);} }
+                Button { text: "Guardar"; primary: true; clicked => {root.command("save",0);} }
+                Button { text: "Guardar copia…"; clicked => {root.command("copy",0);} }
+                Button { text: root.about ? "Volver" : "Acerca de"; clicked => {root.about = !root.about;} }
+            }
+            if root.about : VerticalLayout {
+                Text { text: "DeckBridge · Vista previa nativa"; horizontal-alignment: center; }
+                AboutSlint {}
+            }
+            if !root.about : HorizontalLayout {
+                spacing: 16px;
+                VerticalLayout {
+                    spacing: 8px;
+                    HorizontalLayout {
+                        Button { text:"Anterior"; enabled: root.page > 0; clicked => {root.command("page",root.page - 1);} }
+                        Text {text:"Página "+(root.page+1)+" / "+root.pages; horizontal-alignment:center; vertical-alignment:center;}
+                        Button { text:"Siguiente"; enabled: root.page+1 < root.pages; clicked => {root.command("page",root.page + 1);} }
+                    }
+                    grid := Rectangle {
+                        min-width: 325px; min-height: 310px;
+                        property <length> side: min(self.width / root.columns, self.height / (root.pads.length / root.columns));
+                        for pad[i] in root.pads: Button {
+                            width: grid.side - 6px; height: self.width;
+                            x: mod(i,root.columns)*grid.side;
+                            y: floor(i / root.columns)*grid.side;
+                            text: pad; primary: root.selected == i;
+                            accessible-label: "Botón " + (i+1) + ": " + pad;
+                            clicked => {root.command("select",i);}
+                        }
+                    }
+                    HorizontalLayout {
+                        for knob[i] in root.knobs: Button {
+                            text: "↻ " + knob; primary: root.selected == i+36;
+                            accessible-label: "Perilla " + (i+1) + ": " + knob;
+                            clicked => {root.command("select",i+36);}
+                        }
+                    }
+                }
+                VerticalLayout {
+                    min-width: 345px; spacing: 8px;
+                    Text {text:"Editar sin ejecutar acciones"; font-weight:700;}
+                    LineEdit { text <=> root.label; accessible-label:"Etiqueta"; }
+                    Text {text:"Propiedades JSON"; }
+                    TextEdit { text <=> root.properties; accessible-label:"Propiedades JSON"; }
+                    HorizontalLayout {
+                        Button {text:"Perfil"; clicked => {root.command("select",39);} }
+                        Button {text:"←"; accessible-label:"Mover antes"; enabled:root.selected > 0 && root.selected < 36; clicked => {root.command("move",-1);} }
+                        Button {text:"→"; accessible-label:"Mover después"; enabled:root.selected+1 < root.pads.length; clicked => {root.command("move",1);} }
+                        Button {text:"Deshacer"; clicked => {root.command("undo",0);} }
+                        Button {text:"Aplicar"; primary:true; clicked => {root.command("apply",0);} }
+                    }
+                }
+            }
+            Text { text:root.message; wrap:word-wrap; }
+        }
+    }
+}
+
+struct View {
+    editor: Editor,
+    page: usize,
+    selected: usize,
+    original: (String, String),
+}
+fn confirm() -> bool {
+    rfd::MessageDialog::new()
+        .set_title("Cambios sin guardar")
+        .set_description("¿Descartar los cambios pendientes?")
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
+}
+impl View {
+    fn item(&self) -> String {
+        match self.selected {
+            39 => String::new(),
+            36..=38 => format!("/deck/knobs/{}", self.selected - 36),
+            i => format!("/deck/pages/{}/buttons/{i}", self.page),
+        }
+    }
+    fn refresh(&mut self, ui: &Studio) -> Result<()> {
+        let profile = self.editor.profile();
+        let deck = &profile["deck"];
+        let pages = deck["pages"].as_array().unwrap();
+        self.page = self.page.min(pages.len() - 1);
+        let page = &pages[self.page];
+        let labels = |v: &serde_json::Value| -> ModelRc<SharedString> {
+            ModelRc::new(VecModel::from(
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|b| {
+                        let s = b["label"].as_str().unwrap();
+                        SharedString::from(if s.is_empty() { "—" } else { s })
+                    })
+                    .collect::<Vec<_>>(),
+            ))
+        };
+        ui.set_heading(
+            format!(
+                "{}{}",
+                profile["name"].as_str().unwrap(),
+                if self.editor.dirty() { " *" } else { "" }
+            )
+            .into(),
+        );
+        ui.set_pads(labels(&page["buttons"]));
+        ui.set_knobs(labels(&deck["knobs"]));
+        ui.set_page(self.page as i32);
+        ui.set_pages(pages.len() as i32);
+        ui.set_columns(page["columns"].as_i64().unwrap_or(3) as i32);
+        if profile.pointer(&self.item()).is_none() {
+            self.selected = 0;
+        }
+        ui.set_selected(self.selected as i32);
+        let mut item = profile.pointer(&self.item()).unwrap().clone();
+        let key = if self.selected == 39 { "name" } else { "label" };
+        let label = item
+            .as_object_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned();
+        self.original = (label, serde_json::to_string_pretty(&item)?);
+        ui.set_label(self.original.0.as_str().into());
+        ui.set_properties(self.original.1.as_str().into());
+        ui.set_message("Sin conexión · Solo edición local".into());
+        Ok(())
+    }
+    fn pending(&self, ui: &Studio) -> bool {
+        ui.get_label().as_str() != self.original.0
+            || ui.get_properties().as_str() != self.original.1
+    }
+    fn command(&mut self, ui: &Studio, cmd: &str, n: i32) -> Result<()> {
+        if self.pending(ui) {
+            if cmd == "undo" {
+                if confirm() {
+                    self.refresh(ui)?;
+                }
+                return Ok(());
+            }
+            let mut item = parse(ui.get_properties().as_bytes())?;
+            let label = ui.get_label().to_string();
+            let key = if self.selected == 39 { "name" } else { "label" };
+            item.as_object_mut()
+                .context("Se esperaba un objeto")?
+                .insert(key.into(), label.clone().into());
+            if self.selected == 39 && item["deck"].get("profileName").is_some() {
+                item["deck"]["profileName"] = label.into();
+            }
+            let mut next = self.editor.profile().clone();
+            *next
+                .pointer_mut(&self.item())
+                .context("Selección inválida")? = item;
+            self.editor.apply(next)?;
+        }
+        let dialog = || rfd::FileDialog::new().add_filter("DeckBridge", &["deckbridge"]);
+        match cmd {
+            "open" => {
+                if self.editor.dirty() && !confirm() {
+                    return Ok(());
+                }
+                if let Some(path) = dialog().pick_file() {
+                    self.editor = Editor::open(&path)?;
+                    self.page = self.editor.profile()["deck"]["activePageIndex"]
+                        .as_u64()
+                        .unwrap() as usize;
+                    self.selected = 0;
+                }
+            }
+            "copy" | "save" => {
+                let path = if cmd == "save" {
+                    self.editor.path().map(ToOwned::to_owned)
+                } else {
+                    None
+                };
+                if let Some(path) =
+                    path.or_else(|| dialog().set_file_name("Media.deckbridge").save_file())
+                {
+                    self.editor.store(&path)?;
+                }
+            }
+            "select" => self.selected = n as usize,
+            "page" => {
+                self.page = n as usize;
+                self.selected = 0;
+            }
+            "move" => {
+                let to = (self.selected as i32 + n) as usize;
+                self.editor.reorder(self.page, self.selected, to)?;
+                self.selected = to;
+            }
+            "undo" => self.editor.undo()?,
+            _ => {}
+        }
+        self.refresh(ui)
+    }
+}
+
+fn main() -> Result<()> {
+    let ui = Studio::new()?;
+    let state = Rc::new(RefCell::new(View {
+        editor: Editor::new(starter("Media"))?,
+        page: 0,
+        selected: 0,
+        original: Default::default(),
+    }));
+    state.borrow_mut().refresh(&ui)?;
+    let view = state.clone();
+    let weak = ui.as_weak();
+    ui.on_command(move |cmd, n| {
+        if let Some(ui) = weak.upgrade()
+            && let Err(e) = view.borrow_mut().command(&ui, &cmd, n)
+        {
+            ui.set_message(format!("No se aplicó: {e}").into());
+        }
+    });
+    let weak = ui.as_weak();
+    ui.window().on_close_requested(move || {
+        let view = state.borrow();
+        if (view.editor.dirty() || weak.upgrade().is_some_and(|ui| view.pending(&ui))) && !confirm()
+        {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
+    ui.run()?;
+    Ok(())
+}
