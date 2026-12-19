@@ -2,7 +2,15 @@
 
 [Installation and pairing](README.md) · [Android client](https://github.com/JUANES545/DeckBridge)
 
-For the opt-in HTTPS listener, device identity, delivery receipts, `.deckbridge` exchange and local MCP editor, see [Studio](STUDIO.md). The protocol below describes legacy LAN only.
+## Native desktop (3.x)
+
+Use stable Rust on Windows x64 MSVC or macOS ARM64. Run `cargo build --workspace --release --locked`. The `deckbridge` executable uses `deck-audio` in the same directory. `deck-mcp` is an optional stdio server that requires its own private data directory. See [Studio](STUDIO.md).
+
+The [release workflow](.github/workflows/release.yml) runs the Python compatibility suite, native tests, differential protocol checks, packaged startup and installer checks. `rust/package.py` stages the Rust applications and license notices. Only a matching version tag at the tip of `master` can publish the Windows Setup, macOS disk image and SHA-256 manifest.
+
+## Python reference (2.x)
+
+The commands below document the previous implementation and the test oracle. They do not build the 3.x release.
 
 ---
 

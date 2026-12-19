@@ -22,12 +22,12 @@ from studio_state import StudioState
 
 BIN = ROOT / "target" / "debug" / ("studio-probe.exe" if os.name == "nt" else "studio-probe")
 if "--soak" in sys.argv:
-    BIN = ROOT / "native-preview" / BIN.name
+    BIN = ROOT / "target/release" / BIN.name
 
 
 @contextlib.contextmanager
 def session(folder, desktop=False):
-    args = [ROOT / "native-preview/deckbridge-preview.exe", "--connected-smoke"] if desktop else [BIN, folder]
+    args = [ROOT / "dist/DeckBridge/DeckBridge.exe", "--connected-smoke"] if desktop else [BIN, folder]
     child = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
     watchdog = threading.Timer(150 if desktop else 45, child.kill)
     watchdog.start()

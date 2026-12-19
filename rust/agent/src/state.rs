@@ -48,12 +48,17 @@ impl Owner {
     pub fn acquire(path: &Path) -> Result<Self> {
         ensure!(
             path.is_dir() && !path.is_symlink(),
-            "private preview directory required"
+            "private data directory required"
         );
-        let marker = path.join(".deckbridge-native-preview");
+        let original = path.join(".deckbridge-native-preview");
+        let marker = if original.try_exists()? {
+            original
+        } else {
+            path.join(".deckbridge-agent")
+        };
         ensure!(
             marker.is_file() || path.read_dir()?.next().is_none(),
-            "refusing non-preview state"
+            "choose an empty folder or a DeckBridge Agent data folder"
         );
         ensure!(!marker.is_symlink(), "invalid state marker");
         let file = File::options()
@@ -309,6 +314,22 @@ impl State {
         }
         Ok((status, result))
     }
+}
+
+#[test]
+fn old_state_is_not_adopted_or_modified() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let original = dir.path().join("paired_device.json");
+    std::fs::write(&original, b"original")?;
+    assert!(Owner::acquire(dir.path()).is_err());
+    assert_eq!(std::fs::read(original)?, b"original");
+    let v3 = dir.path().join("agent-v3");
+    std::fs::create_dir(&v3)?;
+    let owner = Owner::acquire(&v3)?;
+    assert!(Owner::acquire(&v3).is_err());
+    drop(owner);
+    Owner::acquire(&v3)?;
+    Ok(())
 }
 
 #[test]

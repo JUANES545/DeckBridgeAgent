@@ -88,7 +88,7 @@ fn versions() -> String {
             .get(format!(
                 "https://api.github.com/repos/JUANES545/{repo}/releases/latest"
             ))
-            .header("User-Agent", "DeckBridge-Rust-Preview")
+            .header("User-Agent", "DeckBridge-Agent")
             .call()?;
         let raw = response
             .body_mut()
@@ -120,7 +120,7 @@ pub struct Runtime {
     running: Rc<RefCell<Option<Running>>>,
     local_stop: LocalStop,
     worker: Worker,
-    _folder: tempfile::TempDir,
+    _folder: Option<tempfile::TempDir>,
 }
 type Worker = Rc<RefCell<Option<std::thread::JoinHandle<()>>>>;
 type LocalStop = Rc<RefCell<Option<tokio::sync::oneshot::Sender<()>>>>;
@@ -149,14 +149,35 @@ pub(crate) fn start_tray() -> Result<TrayIcon> {
     let info = reader.next_frame(&mut data)?;
     let icon = Icon::from_rgba(data, info.width, info.height)?;
     Ok(TrayIconBuilder::new()
-        .with_tooltip("DeckBridge Preview")
+        .with_tooltip("DeckBridge Agent")
         .with_menu(Box::new(menu))
         .with_icon(icon)
         .build()?)
 }
-pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<Runtime> {
-    let folder = tempfile::tempdir()?;
-    let mut path = folder.path().to_owned();
+pub fn attach(
+    ui: &Studio,
+    view: Rc<RefCell<View>>,
+    connected: bool,
+    persistent: bool,
+) -> Result<Runtime> {
+    let folder = (!persistent).then(tempfile::tempdir).transpose()?;
+    let path = if let Some(temp) = &folder {
+        temp.path().to_owned()
+    } else {
+        let root = std::env::home_dir()
+            .context("No se encontró la carpeta personal")?
+            .join(".deckbridge");
+        ensure!(!root.is_symlink(), "Directorio de datos no válido");
+        let path = root.join("agent-v3");
+        let mut dirs = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            dirs.mode(0o700);
+        }
+        dirs.recursive(true).create(&path)?;
+        path
+    };
     let legacy = Rc::new(RefCell::new(None::<deck_agent::legacy::Shared>));
     let local = legacy.clone();
     let local_stop = LocalStop::default();
@@ -173,10 +194,8 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<R
     let live = running.clone();
     let busy = pending.clone();
     let current = view.clone();
-    ui.set_status(
-        "Sin conexión. Elige una IPv4 privada de este equipo. El estado es temporal.".into(),
-    );
-    let path = RefCell::new(std::mem::take(&mut path));
+    ui.set_status("Sin conexión. Elige la IPv4 privada de este equipo.".into());
+    let path = RefCell::new(path);
     let used = Rc::new(std::cell::Cell::new(false));
     let interacted = used.clone();
     ui.on_service(move |cmd|{
@@ -195,11 +214,11 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<R
             }
             if cmd=="folder"{
                 ensure!(!ui.get_online()&&!busy.get(),"Detén el servidor antes de cambiar el estado");
-                if let Some(folder)=rfd::FileDialog::new().set_title("Carpeta privada vacía o de vista previa").pick_folder(){
+                if let Some(folder)=rfd::FileDialog::new().set_title("Carpeta privada de DeckBridge o carpeta vacía").pick_folder(){
                     let owner=deck_agent::state::Owner::acquire(&folder)?;
                     drop(owner);
                     *path.borrow_mut()=folder;
-                    ui.set_status("Estado persistente de vista previa · Sin conexión".into());
+                    ui.set_status("Carpeta seleccionada para esta sesión · Sin conexión".into());
                 }
                 return Ok(());
             }
@@ -334,7 +353,7 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<R
             }
             Ok(())
         })();
-        ui.set_message(match result{Ok(())=>"Vista previa nativa".into(),Err(e)=>format!("No se pudo completar: {e}").into()});
+        ui.set_message(match result{Ok(())=>"".into(),Err(e)=>format!("No se pudo completar: {e}").into()});
     });
     let timer = slint::Timer::default();
     let weak = ui.as_weak();

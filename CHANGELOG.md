@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.0.0] - 2026-12-19
+
+DeckBridge Agent 3.0.0 brings the desktop app, editor and network services to Rust on Windows x64 and Apple silicon.
+
+- Edit `.deckbridge` profiles offline, reorder buttons and knobs, and review changes from Android before sharing them.
+- Pair over HTTPS with a single-use QR code. Grant shortcuts, media and audio controls separately for each session.
+- Choose a private address and ports for classic LAN. On Mac, connect to a selected Android host or verify an existing USB forward.
+- On Windows, use the lightweight tray when the editor is idle. Closing the window keeps active connections and unsaved edits available.
+
+**Updating:** Quit DeckBridge before running Setup or replacing the Mac app. Version 3 keeps its data in `~/.deckbridge/agent-v3` and leaves previous profiles and credentials untouched. Open **Studio** and pair your phone once in the new app. Existing `.deckbridge` files open directly.
+
 ## [2.0.1] - 2026-12-18
 
 ### Pairing

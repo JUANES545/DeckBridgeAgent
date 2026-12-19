@@ -2,44 +2,35 @@
 
 # DeckBridge Agent
 
-Use your Android phone as a shortcut pad for **Windows or macOS**. Tap a button in [DeckBridge for Android](https://github.com/JUANES545/DeckBridge) to run a keyboard shortcut, type a saved phrase or control media on your computer. On a Mac, you can also switch audio outputs.
+Use [DeckBridge on Android](https://github.com/JUANES545/DeckBridge) to control shortcuts, playback and audio on your computer. Build a deck offline, then choose which profile and controls to share with your phone.
 
-**[Download the desktop agent](https://github.com/JUANES545/DeckBridgeAgent/releases/latest)** · [Android app](https://github.com/JUANES545/DeckBridge) · [Developer guide](DEVELOPMENT.md) · [Changelog](CHANGELOG.md)
+**[Download DeckBridge Agent](https://github.com/JUANES545/DeckBridgeAgent/releases/latest)** · [Android app](https://github.com/JUANES545/DeckBridge/releases/latest) · [Changelog](CHANGELOG.md)
 
-## See how it works
+## Install
 
-Illustrated walkthrough, 24 seconds. This is not a screen recording.
+| Computer | Download | Start |
+|---|---|---|
+| Windows x64 | `Windows-Setup.exe` | Run Setup for your Windows account. Open DeckBridge from Start or the system tray. |
+| Mac with Apple silicon | `macOS.dmg` | Drag DeckBridge to Applications. Open it from Applications and use the menu bar icon. |
 
-https://github.com/user-attachments/assets/c0245fab-afc5-4aa8-a64e-263c72684ed2
-
-## Install on your computer
-
-| Platform | Download | Open DeckBridge |
-| --- | --- | --- |
-| Windows | `Windows-Setup.exe` | Run the installer, then open DeckBridge from the system tray. Allow network access only on a trusted private network. |
-| macOS | `macOS.dmg` | Drag DeckBridge to Applications, launch it and click its menu bar icon. In **System Settings → Privacy & Security**, grant Accessibility and Input Monitoring. |
-
-You don't need Python for either download.
-
-**Studio preview (builds from this branch):** Launch DeckBridge, enter this computer's LAN or Tailscale IPv4 address and choose **Activar Studio**. No listener starts until you choose a mode. Select **Vincular** to pair over HTTPS or **Detener Studio** to stop. [Studio guide](STUDIO.md) covers local approvals, sharing a deck with Android and optional MCP tools. The latest public release may not include this preview.
+DeckBridge Agent 3 runs natively in Rust. You don't need Python or a browser. If you're updating, quit DeckBridge first. The installer keeps your existing files. Version 3 stores its links separately, so pair once in the new app. Open your saved `.deckbridge` files with **Abrir…**.
 
 ## Connect your phone
 
-For legacy clients, choose **Usar LAN clásica (HTTP)…** in preview builds. The following steps refer to that mode.
+1. Connect both devices to the same trusted network. Open **Studio** and enter the computer's private IPv4 address. `127.0.0.1` works only on the computer itself.
+2. Select **Activar HTTPS** and confirm the address. Choose **Vincular**, then scan the QR code in **Equipos** on Android within two minutes. Check the certificate fingerprint on both devices.
+3. Allow the controls you want for this session. On macOS, keyboard commands require Accessibility permission for DeckBridge. Try a playback control and check the last action result in Studio.
 
-1. Connect both devices to the same trusted network. Open the agent and note its IPv4 address and port.
-2. In DeckBridge on Android, choose your computer and the LAN connection. If discovery doesn't find it, enter the address and port shown by the agent (default `8765`).
-3. Start pairing and confirm the device details before approving. For a QR invitation, choose **Parear** in the desktop window and scan the code with DeckBridge.
-4. Try a volume button. Check **Acciones recientes** on the desktop to see whether the command arrived.
+Closing the window keeps an active server running. Select **Detener** to stop listening, **Olvidar** to revoke the link or **Salir** to quit the app.
 
-**Keep the agent on a trusted network.** Before pairing, it accepts LAN actions without a token. Pair promptly and don't expose the port to the internet. To disconnect permanently, choose **Olvidar dispositivo** and quit the agent if you won't pair another phone.
+## Edit and share
 
-## Troubleshooting
+Select a button or knob, change its label or properties and choose **Aplicar**. Use **Deshacer** to undo an edit and **Guardar copia…** to keep the original. **Compartir perfil** sends the selected deck to the paired phone. **Revisar** shows incoming changes before you accept them.
 
-| Symptom | What to check |
-| --- | --- |
-| The computer doesn't appear | Try its IPv4 address directly. LAN commands use TCP 8765 and discovery uses UDP 8766. Guest Wi-Fi may isolate devices. |
-| Commands arrive but the Mac doesn't respond | Check Accessibility permission for the app you launched, then reopen it. |
-| The Mac can't receive inbound connections | If your network policy allows it, use [Mac Bridge](DEVELOPMENT.md#mac-bridge). The Mac initiates the connection to the phone. |
+## Connection options
 
-For source builds, protocol details and test requirements, see the [developer guide](DEVELOPMENT.md).
+Studio uses HTTPS on TCP `8768`. It does not modify your firewall. If the phone cannot connect, check the address, network isolation, device clocks and access to that port.
+
+For classic LAN, choose **Activar clásico** on a trusted private network. The default ports are TCP `8765` and UDP `8766`. Classic HTTP sends pairing and action data without encryption. On Mac, you can also select **Conectar Mac Bridge** to initiate the connection to the phone on port `8767`.
+
+See [Studio and local permissions](STUDIO.md) or the [developer guide](DEVELOPMENT.md). The app includes Slint attribution under **Acerca de** and third-party notices in the installation.

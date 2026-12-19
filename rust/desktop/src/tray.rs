@@ -9,6 +9,30 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 pub const RETURN_TO_TRAY: u8 = 20;
 
+pub fn single_instance(editor: bool) -> Result<Option<std::os::windows::io::OwnedHandle>> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, GetLastError},
+        System::Threading::CreateMutexW,
+    };
+    let name = if editor {
+        "DeckBridgeEditorMutex"
+    } else {
+        "DeckBridgeAgentMutex"
+    };
+    let wide: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // Keep the kernel object alive until the owning process shuts down.
+    unsafe {
+        let handle = CreateMutexW(std::ptr::null(), 0, wide.as_ptr());
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let exists = GetLastError() == ERROR_ALREADY_EXISTS;
+        let owned = OwnedHandle::from_raw_handle(handle);
+        Ok((!exists).then_some(owned))
+    }
+}
+
 fn idle(smoke: bool) -> Result<Option<&'static str>> {
     let _icon = super::service::start_tray()?;
     let started = Instant::now();

@@ -1,4 +1,4 @@
-//! Standalone transport and platform boundary for the Rust preview.
+//! Standalone transport and platform boundary for DeckBridge Agent.
 pub mod input;
 pub mod legacy;
 pub mod platform;

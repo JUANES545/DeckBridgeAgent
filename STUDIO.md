@@ -1,6 +1,16 @@
 # DeckBridge Studio
 
-Studio is an opt-in desktop mode for a compatible [Android client](https://github.com/JUANES545/DeckBridge). It uses a separate HTTPS listener, identity and pairing. Existing installations keep their legacy settings. Quit the legacy agent before using Studio if you want only encrypted connections. Studio does not secure an already running legacy listener.
+## DeckBridge Agent 3
+
+Follow the [desktop setup](README.md#connect-your-phone) to pair with the [Android client](https://github.com/JUANES545/DeckBridge). Studio starts offline. Choose the computer's private or Tailscale IPv4 address, then **Activar HTTPS**. The certificate identifies that address. If you need a different address, use **Estado…** to select a separate empty private directory while offline. The folder choice applies to this session.
+
+DeckBridge stores the identity, pairing verifier and receipt database under `~/.deckbridge/agent-v3`. Keep the folder private. Desktop grants reset when you stop the server. **Olvidar** revokes the current phone. Closing the window does not stop an active listener.
+
+`deck-mcp` takes one argument: an empty private directory or a directory it created earlier. Use a different directory from the desktop app. MCP communicates over stdio only. Imported decks never grant desktop permissions.
+
+## Python reference (2.x)
+
+The remaining sections describe the earlier implementation and its protocol examples.
 
 ## Pair on a LAN or Tailscale
 

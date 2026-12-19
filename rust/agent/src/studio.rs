@@ -22,7 +22,7 @@ use x509_parser::prelude::{FromDer, GeneralName, X509Certificate};
 
 pub type Store = Arc<Mutex<State>>;
 pub type Shutdown = axum_server::Handle<SocketAddr>;
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "-rust-preview");
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn check_identity(folder: &Path) -> Result<()> {
     let owner = Owner::acquire(folder)?;

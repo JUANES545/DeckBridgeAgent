@@ -1,4 +1,4 @@
-"""Assemble separate preview binaries and platform-specific dependency notices on CI."""
+"""Stage only the Rust desktop, audio helper, MCP and their notices."""
 import json
 from pathlib import Path
 import os
@@ -7,23 +7,29 @@ import subprocess
 import sys
 import time
 import psutil
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "native-preview"
+VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["version"]
+assert VERSION == os.environ["VERSION"]
+DIST = ROOT / "dist/DeckBridge"
 BIN = ROOT / "target/release"
 EXT = ".exe" if os.name == "nt" else ""
-DIST.mkdir()
+DIST.mkdir(parents=True)
 shutil.copy(ROOT / "LICENSE", DIST)
-shutil.copy(ROOT / "docs/rust-migration.md", DIST)
 shutil.copy(ROOT / ("builds/windows/DeckBridge.ico" if EXT else "builds/mac/DeckBridgeMacAgent.icns"), DIST)
-for name in ("deckbridge-preview", "deck-mcp", "deck-codec", "deck-audio", "studio-probe", "legacy-probe"):
-    binary = DIST / (name + EXT)
-    shutil.copy2(BIN / binary.name, binary)
+for name in ("deckbridge", "deck-mcp", "deck-audio"):
+    binary = DIST / (("DeckBridge" if name == "deckbridge" else name) + EXT)
+    shutil.copy2(BIN / (name + EXT), binary)
     if EXT:
         import pefile
         with pefile.PE(str(binary)) as pe:
+            assert pe.FILE_HEADER.Machine == 0x8664
+            if name == "deckbridge":
+                assert pe.VS_FIXEDFILEINFO and pe.DIRECTORY_ENTRY_RESOURCE
             modules = [entry.dll.decode().lower() for entry in pe.DIRECTORY_ENTRY_IMPORT]
     else:
+        assert subprocess.check_output(["lipo", "-archs", binary], text=True).strip() == "arm64"
         modules = subprocess.check_output(["otool", "-L", binary], text=True).lower().splitlines()[1:]
     assert not any("python" in m or "webview" in m or "webkit" in m for m in modules), modules
     print(binary.name, binary.stat().st_size, "bytes, native imports checked")
@@ -33,6 +39,7 @@ meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-versio
                                           "--locked", "--filter-platform", target]))
 notices = DIST / "notices"
 notices.mkdir()
+shutil.copyfile(ROOT / "Slint-LICENSE.md", notices / "Slint-LICENSE.md")
 with (DIST / "THIRD-PARTY.txt").open("w", encoding="utf-8") as out:
     for package in meta["packages"]:
         if not package["source"]:
@@ -40,31 +47,38 @@ with (DIST / "THIRD-PARTY.txt").open("w", encoding="utf-8") as out:
         name = package["name"] + "-" + package["version"]
         print(name, package["license"], package["repository"] or "", file=out)
         base = Path(package["manifest_path"]).parent
+        if package["license_file"]:
+            path = base / package["license_file"]
+            if path.is_file():
+                shutil.copyfile(path, notices / (name + "-" + path.name))
         for pattern in ("LICENSE*", "COPYING*", "NOTICE*", "LICENCE*"):
             for item in base.glob(pattern):
                 if item.is_file():
                     shutil.copyfile(item, notices / (name + "-" + item.name))
+                elif item.is_dir():
+                    shutil.copytree(item, notices / (name + "-" + item.name), dirs_exist_ok=True)
     print("Slint 1.14.1: LicenseRef-Slint-Royalty-free-2.0. See Acerca de in the top level UI.", file=out)
 
 if sys.platform == "darwin":
-    bundle = DIST / "DeckBridge Preview.app/Contents"
+    bundle = DIST.parent / "DeckBridge.app/Contents"
     (bundle / "MacOS").mkdir(parents=True)
     (bundle / "Resources").mkdir()
     import plistlib
     with (bundle / "Info.plist").open("wb") as f:
-        plistlib.dump({"CFBundleExecutable": "deckbridge-preview", "CFBundleName": "DeckBridge Preview",
-                       "CFBundleIdentifier": "com.juanes545.deckbridge.rustpreview",
+        plistlib.dump({"CFBundleExecutable": "DeckBridge", "CFBundleName": "DeckBridge",
+                       "CFBundleIdentifier": "com.juanes545.deckbridge", "LSUIElement": True,
+                       "CFBundleShortVersionString": VERSION, "CFBundleVersion": VERSION,
                        "CFBundlePackageType": "APPL", "CFBundleIconFile": "DeckBridgeMacAgent.icns"}, f)
-    shutil.copy2(DIST / "DeckBridgeMacAgent.icns", bundle / "Resources")
-    for name in ("deckbridge-preview", "deck-audio"):
-        shutil.copy2(DIST / name, bundle / "MacOS")
+    for item in DIST.iterdir():
+        target = "MacOS" if item.name in ("DeckBridge", "deck-audio", "deck-mcp") else "Resources"
+        shutil.move(item, bundle / target / item.name)
+    DIST.rmdir()
     subprocess.run(["codesign", "--force", "--deep", "--sign", "-", bundle.parent], check=True)
-    subprocess.run([bundle / "MacOS/deckbridge-preview", "--studio-check"], check=True, timeout=70)
-    subprocess.run([bundle / "MacOS/deckbridge-preview", "--smoke"], check=True, timeout=70)
-    subprocess.run(["ditto", "-c", "-k", "--keepParent", DIST, ROOT / "DeckBridge-Preview-macOS.zip"], check=True)
+    subprocess.run([bundle / "MacOS/DeckBridge", "--studio-check", VERSION], check=True, timeout=70)
+    subprocess.run([bundle / "MacOS/DeckBridge", "--smoke"], check=True, timeout=70)
 else:
-    exe = DIST / "deckbridge-preview.exe"
-    subprocess.run([exe, "--studio-check"], check=True, timeout=70)
+    exe = DIST / "DeckBridge.exe"
+    subprocess.run([exe, "--studio-check", VERSION], check=True, timeout=70)
     assert subprocess.run([exe, "--studio-check", "wrong"], timeout=30).returncode != 0
     child = subprocess.Popen([exe, "--tray-smoke"])
     try:
@@ -107,7 +121,7 @@ else:
             child.terminate()
             child.wait(5)
     started = time.monotonic()
-    child = subprocess.Popen([DIST / "deckbridge-preview.exe", "--smoke"])
+    child = subprocess.Popen([exe, "--smoke"])
     try:
         process = psutil.Process(child.pid)
         samples = []

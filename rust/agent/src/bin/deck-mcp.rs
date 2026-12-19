@@ -102,7 +102,7 @@ fn handle(db: &State, r: &Value) -> Option<Value> {
     let params = &r["params"];
     let result = match r["method"].as_str()? {
         "initialize" => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},
-            "serverInfo":{"name":"DeckBridge Rust Preview","version":env!("CARGO_PKG_VERSION")}}),
+            "serverInfo":{"name":"DeckBridge Agent","version":env!("CARGO_PKG_VERSION")}}),
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools()}),
         "tools/call" => {
@@ -132,7 +132,7 @@ fn main() -> Result<()> {
     let path = PathBuf::from(
         std::env::args_os()
             .nth(1)
-            .context("private preview directory required")?,
+            .context("private data directory required")?,
     );
     let db = State::open(Owner::acquire(&path)?, "local".into())?;
     let mut input = std::io::stdin().lock();

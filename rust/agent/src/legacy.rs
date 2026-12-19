@@ -174,7 +174,7 @@ impl Legacy {
         if self.saved_peer == Some(ip) || ip.is_loopback() {
             return Ok(());
         }
-        let owner = self.state.as_ref().context("preview state")?;
+        let owner = self.state.as_ref().context("missing local state")?;
         let mut record = self.paired.clone().context("missing link")?;
         record["bridge_ipv4"] = ip.to_string().into();
         record["pair_token"] = self.token.as_deref().context("missing pairing")?.into();
@@ -1194,7 +1194,7 @@ fn adb_requires_one_exact_usb_mapping() {
 }
 
 #[test]
-fn pairing_survives_only_in_selected_preview_folder() -> Result<()> {
+fn pairing_survives_only_in_selected_data_folder() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let open = || Legacy::open(crate::state::Owner::acquire(dir.path())?);
     let mut db = open()?;

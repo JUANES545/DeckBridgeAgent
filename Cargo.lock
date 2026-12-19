@@ -1191,7 +1191,7 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "deck-agent"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1224,7 +1224,7 @@ dependencies = [
 
 [[package]]
 name = "deck-core"
-version = "0.1.0"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1236,8 +1236,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "deckbridge-preview"
-version = "0.1.0"
+name = "deckbridge"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "deck-agent",

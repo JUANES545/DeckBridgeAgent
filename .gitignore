@@ -10,6 +10,10 @@ dist/
 *.spec
 
 # Compiled binaries
+/target/
+/DeckBridge.res
+/DeckBridgeAgent-v*-Windows-Setup.exe
+/DeckBridgeAgent-v*-macOS.dmg
 DeckBridgeAgent.exe
 DeckBridgePcAgent.exe
 

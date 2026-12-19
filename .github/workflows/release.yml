@@ -1,316 +1,134 @@
-name: Desktop CI and release
-
+name: DeckBridge Agent CI and release
 on:
   push:
-    branches: ['feature/**', develop, main, master]
-    tags:
-      - 'v*'
+    branches: ['feature/**', develop, master, main]
+    tags: ['v*']
   pull_request:
-
 permissions:
   contents: read
-
 env:
+  CARGO_TERM_COLOR: never
   PYTHONUTF8: '1'
-
 jobs:
-  studio-stability:
-    if: github.ref == 'refs/heads/feature/onboarding-stability'
-    name: Windows TLS stability
-    runs-on: windows-latest
-    timeout-minutes: 15
+  python:
+    name: Python compatibility (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
-      - run: python -m pip install -r requirements.txt
-      - name: Exercise reconnects, native sensor failure and durable receipts
+          python-version: ${{ runner.os == 'macOS' && '3.13' || '3.12' }}
+      - run: python -m pip install -r requirements-mcp.txt pytest
+      - shell: bash
+        run: |
+          python -m compileall -q *.py tests
+          python -m pytest -q
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            python test_bridge.py --host-only
+          else
+            node tests/companion_polling.cjs
+          fi
+      - if: runner.os == 'Windows' && github.ref == 'refs/heads/feature/onboarding-stability'
         run: python -X faulthandler -u -m tests.studio_soak
-
-  # ── macOS — DeckBridge.dmg ─────────────────────────────────────────────────
-  build-macos:
-    name: macOS DMG
-    runs-on: macos-15
-
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 85
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-
-      - name: Get version
-        id: ver
-        run: |
-          version=$(awk -F '[][]' '/^## \[/ {print $2; exit}' CHANGELOG.md)
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "v$version" ]]
-          echo "VERSION=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            echo "$GITHUB_REF_NAME" > studio-build.txt
-          else
-            echo dev > studio-build.txt
-            version="$version-dev"
-          fi
-          echo "STUDIO_VERSION=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Install Python deps
-        run: |
-          pip install --index-url https://pypi.org/simple \
-            -r requirements-mcp.txt \
-            -r requirements-build.txt pytest
-
-      - name: Check Python and test host transports
-        run: |
-          python -m compileall -q *.py tests
-          python -m pytest -q
-          python test_bridge.py --host-only
-
-      - name: Save the generated media example
-        if: github.ref == 'refs/heads/feature/deckbridge-studio'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Studio-media-example
-          path: Media.deckbridge
-          if-no-files-found: error
-
-      - name: Build .app
-        run: |
-          python -m PyInstaller --noconfirm --clean \
-            --windowed \
-            --name DeckBridge \
-            --icon builds/mac/DeckBridgeMacAgent.icns \
-            --osx-bundle-identifier com.juanes545.deckbridge \
-            --hidden-import=pairing_manager \
-            --hidden-import=agent_ux \
-            --hidden-import=pairing_qr_popup \
-            --hidden-import=session_file_log \
-            --hidden-import=pairing_console_qr \
-            --hidden-import=macos_accessibility \
-            --hidden-import=macos_menubar \
-            --hidden-import=macos_window \
-            --hidden-import=macos_audio \
-            --hidden-import=mac_bridge_client \
-            --hidden-import=rumps \
-            --add-data "ui:ui" \
-            --add-data "CHANGELOG.md:." \
-            --add-data "studio-build.txt:." \
-            --add-data "builds/mac/menubar_template.png:builds/mac" \
-            --add-data "builds/mac/menubar_template@2x.png:builds/mac" \
-            --collect-all rumps \
-            server.py
-
-      - name: Verify macOS resources
-        run: |
-          resources=dist/DeckBridge.app/Contents/Resources
-          for file in CHANGELOG.md ui/index.html ui/agent.png builds/mac/menubar_template{,@2x}.png; do
-            cmp "$file" "$resources/$file"
-          done
-
-      - name: Patch Info.plist + re-sign
-        env:
-          VERSION: ${{ steps.ver.outputs.VERSION }}
-        run: |
-          PLIST="dist/DeckBridge.app/Contents/Info.plist"
-          plutil -replace CFBundleShortVersionString -string "$VERSION" "$PLIST"
-          plutil -replace CFBundleVersion -string "$VERSION" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$PLIST" 2>/dev/null \
-            || /usr/libexec/PlistBuddy -c "Set :LSUIElement true" "$PLIST"
-          codesign --force --deep --sign - dist/DeckBridge.app
-          chmod -R 755 dist/DeckBridge.app
-
-      - name: Check Studio inside the signed app
-        timeout-minutes: 2
-        run: dist/DeckBridge.app/Contents/MacOS/DeckBridge --studio-check "${{ steps.ver.outputs.STUDIO_VERSION }}"
-
-      - name: Install create-dmg
-        run: brew install create-dmg
-
-      - name: Create DMG
-        env:
-          VERSION: ${{ steps.ver.outputs.VERSION }}
-          CI: "true"
-        run: |
-          mkdir dmg_staging
-          ditto dist/DeckBridge.app dmg_staging/DeckBridge.app
-          xattr -cr dmg_staging/DeckBridge.app 2>/dev/null || true
-
-          create-dmg \
-            --volname "DeckBridge ${VERSION}" \
-            --volicon builds/mac/DeckBridgeMacAgent.icns \
-            --background packaging/dmg_background.png \
-            --window-pos 200 120 \
-            --window-size 800 400 \
-            --icon-size 100 \
-            --icon "DeckBridge.app" 200 185 \
-            --hide-extension "DeckBridge.app" \
-            --app-drop-link 600 185 \
-            --skip-jenkins \
-            "DeckBridgeAgent-v${VERSION}-macOS.dmg" \
-            dmg_staging/
-          hdiutil verify "DeckBridgeAgent-v${VERSION}-macOS.dmg"
-
-      - name: Stage tagged DMG
-        if: github.ref_type == 'tag'
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos
-          path: DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-macOS.dmg
-          if-no-files-found: error
-
-  # ── Windows — DeckBridgeAgent-Setup.exe ───────────────────────────────────
-  build-windows:
-    name: Windows Setup
-    runs-on: windows-latest
-
-    steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-
-      - name: Get version
-        id: ver
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - name: Check target and formatting
         shell: bash
         run: |
+          rustc -vV | grep -E 'host: (x86_64-pc-windows-msvc|aarch64-apple-darwin)'
+          cargo fmt --all --check
           version=$(awk -F '[][]' '/^## \[/ {print $2; exit}' CHANGELOG.md)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$GITHUB_REF_TYPE" != tag || "$GITHUB_REF_NAME" == "v$version" ]]
-          echo "VERSION=$version" >> "$GITHUB_OUTPUT"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            echo "$GITHUB_REF_NAME" > studio-build.txt
-          else
-            echo dev > studio-build.txt
-            version="$version-dev"
-          fi
-          echo "STUDIO_VERSION=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Install Python deps
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Differential profile checks
         run: |
-          pip install --index-url https://pypi.org/simple `
-            -r requirements-mcp.txt -r requirements-build.txt pytest
-
-      - name: Check Python and run tests
+          python -m pip install pillow cryptography 'mcp>=1.26,<2' psutil pefile
+          cargo build --locked -p deck-core
+          python rust/oracle.py
+      - run: cargo build --locked -p deck-agent
+      - run: python rust/tls_oracle.py
+      - run: python rust/mcp_oracle.py
+      - run: python rust/legacy_oracle.py
+      - run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --locked
+      - name: Compile Windows application resources
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          & $rc.FullName /nologo /fo DeckBridge.res builds\windows\DeckBridge.rc
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - run: cargo build --workspace --locked --release
+      - name: Include Slint desktop license
         shell: bash
         run: |
-          python -m compileall -q *.py tests
-          python -m pytest -q
-          node tests/companion_polling.cjs
-
-      - name: Build .exe (onedir, windowed for Inno Setup)
-        env:
-          PREVIEW: ${{ github.ref == 'refs/heads/feature/deckbridge-studio' }}
+          curl --fail --silent --show-error --retry 3 -o Slint-LICENSE.md https://raw.githubusercontent.com/slint-ui/slint/v1.14.1/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md
+          grep -q 'Slint Royalty-free Desktop' Slint-LICENSE.md
+      - run: python rust/package.py
+      - name: Measure packaged Studio under authenticated loopback traffic
+        if: runner.os == 'Windows'
+        run: python -u rust/tls_oracle.py --connected
+      - name: Endurance with the release-mode Studio probe
+        if: runner.os == 'Windows' && github.ref == 'refs/heads/feature/rust-migration' && contains(github.event.head_commit.message, '[soak]')
+        run: python -u rust/tls_oracle.py --soak
+      - name: Build and verify the per-user installer
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: |
-          $extra = @()
-          if ($env:PREVIEW -eq 'true') { $extra = @('--runtime-hook', 'tests\preview_hook.py') }
-          python -m PyInstaller --noconfirm --clean @extra `
-            --onedir --windowed --name DeckBridge `
-            --icon builds/windows/DeckBridge.ico `
-            --add-data "builds/windows/tray_icon.png;builds/windows" `
-            --hidden-import=pairing_manager `
-            --hidden-import=agent_ux `
-            --hidden-import=session_file_log `
-            --hidden-import=pairing_console_qr `
-            --hidden-import=windows_tray `
-            --hidden-import=webview `
-            --collect-all webview `
-            --add-data "ui;ui" `
-            --add-data "CHANGELOG.md;." `
-            --add-data "studio-build.txt;." `
-            server.py
-
-      - name: Verify Windows resources
-        shell: bash
-        run: |
-          for file in CHANGELOG.md ui/index.html ui/agent.png builds/windows/tray_icon.png; do
-            cmp "$file" "dist/DeckBridge/_internal/$file"
-          done
-
-      - name: Install Inno Setup
-        run: choco install innosetup --no-progress -y
-
-      - name: Check Studio inside the Windows executable
-        timeout-minutes: 2
-        run: |
-          $check = Start-Process -FilePath .\dist\DeckBridge\DeckBridge.exe -ArgumentList '--studio-check','${{ steps.ver.outputs.STUDIO_VERSION }}' -PassThru -Wait
-          if ($check.ExitCode -ne 0) { throw "Studio bundle check failed: $($check.ExitCode)" }
-
-      - name: Patch version in .iss
-        shell: bash
-        env:
-          VERSION: ${{ steps.ver.outputs.VERSION }}
-        run: |
-          sed -i "s/^#define AppVersion.*/#define AppVersion \"${VERSION}\"/" builds/windows/DeckBridgeAgent.iss
-          sed -i "s/^OutputBaseFilename=.*/OutputBaseFilename=DeckBridgeAgent-v${VERSION}-Windows-Setup/" builds/windows/DeckBridgeAgent.iss
-
-      - name: Build installer
-        shell: cmd
-        env:
-          PREVIEW: ${{ github.ref == 'refs/heads/feature/deckbridge-studio' && '/DStudioPreview' || '' }}
-        run: |
-          "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" %PREVIEW% builds\windows\DeckBridgeAgent.iss
-
-      - name: Verify installer metadata
-        run: |
-          $file = Get-Item "DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe"
-          if ($file.Length -eq 0 -or $file.VersionInfo.ProductVersion.TrimEnd() -ne '${{ steps.ver.outputs.VERSION }}') {
-            throw "Missing installer data or incorrect product version: $($file.VersionInfo.ProductVersion)"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc /Qp "/DAppVersion=$env:VERSION" builds\windows\DeckBridgeAgent.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($file in @("DeckBridgeAgent-v$env:VERSION-Windows-Setup.exe","dist\DeckBridge\DeckBridge.exe")) {
+            if ((Get-Item $file).VersionInfo.ProductVersion.Trim() -ne $env:VERSION) { throw "Unexpected product version: $file" }
           }
-
-      - name: Hash isolated Windows preview
-        if: github.ref == 'refs/heads/feature/deckbridge-studio'
+          python rust/windows_install_check.py
+      - name: Build and verify the macOS disk image
+        if: runner.os == 'macOS'
         run: |
-          $file = Get-Item "DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe"
-          (Get-FileHash $file.FullName -Algorithm SHA256).Hash | Tee-Object -FilePath preview.sha256
-
-      - name: Measure installed tray and companion lifecycle
-        if: github.ref == 'refs/heads/feature/deckbridge-studio'
-        timeout-minutes: 4
-        env:
-          DECKBRIDGE_CI_PREVIEW: '1'
-        run: |
-          $folder = Join-Path $env:RUNNER_TEMP 'StudioPreview'
-          $setup = Get-Item 'DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe'
-          $install = Start-Process $setup.FullName -ArgumentList "/CURRENTUSER /VERYSILENT /NORESTART /SUPPRESSMSGBOXES /DIR=`"$folder`"" -PassThru -Wait
-          if ($install.ExitCode -ne 0) { throw "Setup exit $($install.ExitCode)" }
-          $process = Start-Process "$folder\DeckBridge.exe" -ArgumentList '--desktop-test' -PassThru
-          $null = $process.Handle
-          if (!$process.WaitForExit(150000)) { throw 'Preview did not close' }
-          if (Test-Path "$env:RUNNER_TEMP\companion-stderr.txt") {
-            Get-Content "$env:RUNNER_TEMP\companion-stderr.txt" -Tail 40
-          }
-          $report = Get-Content "$env:RUNNER_TEMP\desktop-measurements.json" -Raw
-          Write-Host $report
-          $samples = $report | ConvertFrom-Json
-          if ($process.ExitCode -ne 0) { throw "Preview exited with $($process.ExitCode)" }
-          if ($samples | Where-Object { $_.error }) { throw 'Preview reported an error' }
-          if (($samples.phase -join ',') -ne 'idle,open1,closed1,open2,closed2') { throw 'Incomplete preview measurements' }
-          if (Get-NetTCPConnection -LocalPort 18767 -State Listen -ErrorAction SilentlyContinue) { throw 'Listener still active' }
-
-      - name: Upload isolated Windows preview
-        if: github.ref == 'refs/heads/feature/deckbridge-studio'
-        uses: actions/upload-artifact@v4
+          ln -s /Applications dist/Applications
+          dmg="DeckBridgeAgent-v$VERSION-macOS.dmg"
+          hdiutil create -volname "DeckBridge $VERSION" -srcfolder dist -format UDZO "$dmg"
+          hdiutil verify "$dmg"
+          mount=$(mktemp -d)
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg"
+          trap 'hdiutil detach "$mount"' EXIT
+          codesign --verify --deep --strict "$mount/DeckBridge.app"
+          "$mount/DeckBridge.app/Contents/MacOS/DeckBridge" --studio-check "$VERSION"
+      - uses: actions/upload-artifact@v4
         with:
-          name: Studio-Windows-Setup
+          name: installer-${{ runner.os }}
+          path: DeckBridgeAgent-v${{ env.VERSION }}-${{ runner.os == 'macOS' && 'macOS.dmg' || 'Windows-Setup.exe' }}
           retention-days: 7
-          path: |
-            DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe
-            preview.sha256
           if-no-files-found: error
-
-      - name: Stage tagged installer
-        if: github.ref_type == 'tag'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows
-          path: DeckBridgeAgent-v${{ steps.ver.outputs.VERSION }}-Windows-Setup.exe
-          if-no-files-found: error
-
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [build-macos, build-windows]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [python, native]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -318,17 +136,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Extract release notes
-        run: |
-          awk '/^## \[/ {if (found) exit; found=1; next} found' CHANGELOG.md > release-notes.md
-          test -s release-notes.md
       - uses: actions/download-artifact@v4
         with:
+          pattern: installer-*
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          body_path: release-notes.md
-          fail_on_unmatched_files: true
-          files: |
-            DeckBridgeAgent-*-macOS.dmg
-            DeckBridgeAgent-*-Windows-Setup.exe
+      - name: Publish the verified master build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/branches/master" --jq .commit.sha)" = "$(git rev-parse HEAD)"
+          awk '/^## \[/ {if (found) exit; found=1; next} found' CHANGELOG.md > notes.txt
+          test -s notes.txt
+          win="DeckBridgeAgent-$GITHUB_REF_NAME-Windows-Setup.exe"
+          mac="DeckBridgeAgent-$GITHUB_REF_NAME-macOS.dmg"
+          sha256sum "$win" "$mac" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --verify-tag --latest --title "DeckBridge Agent $GITHUB_REF_NAME" --notes-file notes.txt "$win" "$mac" SHA256SUMS.txt

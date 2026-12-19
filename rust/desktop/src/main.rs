@@ -14,7 +14,8 @@ mod tray;
 slint::slint! {
     import { Button, LineEdit, TextEdit, AboutSlint } from "std-widgets.slint";
     export component Studio inherits Window {
-        title: "DeckBridge · Rust Preview";
+        title: "DeckBridge Agent";
+        in property <string> version;
         icon: @image-url("../../../ui/agent.png");
         min-width: 760px; min-height: 530px;
         preferred-width: 920px; preferred-height: 640px;
@@ -69,7 +70,7 @@ slint::slint! {
                 Button { text: root.about ? "Volver" : "Acerca de"; clicked => {root.about = !root.about;} }
             }
             if root.about : VerticalLayout {
-                Text { text: "DeckBridge · Vista previa nativa"; horizontal-alignment: center; }
+                Text { text: "DeckBridge Agent " + root.version; horizontal-alignment: center; }
                 AboutSlint {}
             }
             if root.settings && !root.about : VerticalLayout {
@@ -346,6 +347,19 @@ fn main() -> Result<std::process::ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let flags: Vec<_> = args.iter().map(String::as_str).collect();
     let mode = flags.first().copied().unwrap_or_default();
+    #[cfg(windows)]
+    let _instance = if matches!(
+        mode,
+        "" | "--tray" | "--studio" | "--editor" | "--editor-about"
+    ) {
+        let Some(handle) = tray::single_instance(matches!(mode, "--editor" | "--editor-about"))?
+        else {
+            return Ok(std::process::ExitCode::SUCCESS);
+        };
+        Some(handle)
+    } else {
+        None
+    };
     match flags.as_slice() {
         #[cfg(windows)]
         [] | ["--tray"] | ["--tray-smoke"] => {
@@ -377,9 +391,10 @@ fn main() -> Result<std::process::ExitCode> {
         | ["--studio"]
         | ["--studio", "--host", _]
         | ["--studio", "--host", _, "--window"] => {}
-        _ => anyhow::bail!("unsupported preview arguments"),
+        _ => anyhow::bail!("unsupported DeckBridge arguments"),
     }
     let ui = Studio::new()?;
+    ui.set_version(deck_agent::studio::VERSION.into());
     ui.set_about(mode == "--editor-about");
     ui.set_settings(matches!(mode, "--studio" | "--desktop-test"));
     ui.set_pairing_only(mode == "--desktop-test");
@@ -396,7 +411,12 @@ fn main() -> Result<std::process::ExitCode> {
     state.borrow_mut().refresh(&ui)?;
     let view = state.clone();
     let connected = mode == "--connected-smoke";
-    let runtime = service::attach(&ui, state.clone(), connected)?;
+    let runtime = service::attach(
+        &ui,
+        state.clone(),
+        connected,
+        matches!(mode, "" | "--studio" | "--editor" | "--editor-about"),
+    )?;
     if connected {
         ui.set_label("Unsaved draft".into());
     }
