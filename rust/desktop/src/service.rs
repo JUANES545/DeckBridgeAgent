@@ -285,8 +285,6 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<R
                                 let mut file=tempfile::NamedTempFile::new_in(&path)?;
                                 file.write_all(db.invite(host.addr)?.as_bytes())?;
                                 file.persist_noclobber(path.join("invite.uri"))?;
-                                println!("{}",serde_json::json!({"port":host.addr.port(),"folder":path,"pin":db.host_id}));
-                                std::io::stdout().flush()?;
                             }
                             let service=Running{store:host.state.clone(),addr:host.addr,stop:host.shutdown.clone(),client_revision:String::new()};
                             if tx.send(Event::Started(service)).is_err(){return Ok(());}
@@ -386,6 +384,13 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<R
                     }
                     Event::Started(host) => {
                         ui.set_online(true);
+                        if connected {
+                            use std::io::Write;
+                            let state=host.store.lock().unwrap();
+                            assert!(!ui.window().is_visible());
+                            println!("{}",serde_json::json!({"port":host.addr.port(),"folder":state.owner.folder,"pin":state.host_id}));
+                            std::io::stdout().flush().unwrap();
+                        }
                         *running.borrow_mut() = Some(host);
                     }
                     other => {

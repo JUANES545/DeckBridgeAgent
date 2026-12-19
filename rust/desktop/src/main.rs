@@ -399,7 +399,6 @@ fn main() -> Result<std::process::ExitCode> {
     let runtime = service::attach(&ui, state.clone(), connected)?;
     if connected {
         ui.set_label("Unsaved draft".into());
-        ui.invoke_service("toggle".into());
     }
     if ui.get_pairing_only() {
         ui.invoke_service("legacy".into());
@@ -457,7 +456,13 @@ fn main() -> Result<std::process::ExitCode> {
     ui.window().on_close_requested(move || on_close());
     ui.show()?;
     let _connected_probe = if connected {
-        ui.hide()?;
+        // A hide before run_event_loop_until_quit can enqueue an early exit.
+        let startup = ui.as_weak();
+        slint::Timer::single_shot(std::time::Duration::from_millis(350), move || {
+            let ui = startup.upgrade().unwrap();
+            ui.invoke_service("toggle".into());
+            ui.hide().unwrap();
+        });
         use std::io::{BufRead, Write};
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {

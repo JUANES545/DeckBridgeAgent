@@ -85,7 +85,6 @@ def connected_smoke():
     with session(None, desktop=True) as (call, cmd, pin):
         token = call("pair", cmd("invite"))["token"]
         process = psutil.Process(cmd("pid"))
-        time.sleep(1)
         assert call("status", token=token)["host_id"] == pin
         measurements = {"show": [], "hide": []}
         for cycle in range(6):
