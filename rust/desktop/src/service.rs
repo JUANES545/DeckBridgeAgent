@@ -377,7 +377,6 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<R
                     ui.set_versions(text.into());
                     continue;
                 }
-                if !ui.window().is_visible() && !ui.get_inviting(){return;}
                 pending.set(false);
                 match event {
                     Event::Local(db)=>{
@@ -414,6 +413,8 @@ pub fn attach(ui: &Studio, view: Rc<RefCell<View>>, connected: bool) -> Result<R
                     }
                 }
             }
+            // Always consume startup and shutdown events, even if the user closed the window.
+            if !ui.window().is_visible() && !ui.get_inviting(){return;}
             if let Some(db)=legacy.borrow().as_ref()&&let Ok(mut db)=db.try_lock(){
                 let request=db.pending();
                 ui.set_paired(db.paired());

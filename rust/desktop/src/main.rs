@@ -457,6 +457,7 @@ fn main() -> Result<std::process::ExitCode> {
     ui.window().on_close_requested(move || on_close());
     ui.show()?;
     let _connected_probe = if connected {
+        ui.hide()?;
         use std::io::{BufRead, Write};
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -481,7 +482,10 @@ fn main() -> Result<std::process::ExitCode> {
                         ui.hide().unwrap();
                         ui.set_artwork(ModelRc::default());
                     }
-                    "show" => ui.show().unwrap(),
+                    "show" => {
+                        assert!(ui.get_online(), "listener startup lost while hidden");
+                        ui.show().unwrap();
+                    }
                     _ => {
                         slint::quit_event_loop().unwrap();
                         return;

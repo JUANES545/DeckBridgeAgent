@@ -818,6 +818,18 @@ async fn bridge_loop(
     }
 }
 
+async fn forward_ready(state: &Shared, serial: Option<&str>) -> bool {
+    if let Some(serial) = serial
+        && check_forward(serial).await.is_err()
+    {
+        let mut db = state.lock().unwrap();
+        db.stop_bridge();
+        db.bridge_status = "ADB no verificado · Revisa la serie y el reenvío 8767";
+        return false;
+    }
+    true
+}
+
 async fn bridge_session(
     state: &Shared,
     address: SocketAddr,
@@ -825,12 +837,7 @@ async fn bridge_session(
     backoff: &mut u64,
 ) -> Result<()> {
     let serial = state.lock().unwrap().adb_serial.clone();
-    if let Some(serial) = serial
-        && check_forward(&serial).await.is_err()
-    {
-        let mut db = state.lock().unwrap();
-        db.stop_bridge();
-        db.bridge_status = "ADB no verificado · Revisa la serie y el reenvío 8767";
+    if !forward_ready(state, serial.as_deref()).await {
         return Ok(());
     }
     let health = exchange(address, token, "/health", String::new()).await?;
@@ -846,7 +853,12 @@ async fn bridge_session(
     refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     refresh.tick().await;
     loop {
-        let poll = exchange(address, token, "/action/next", String::new());
+        let poll = async {
+            if !forward_ready(state, serial.as_deref()).await {
+                anyhow::bail!("ADB mapping changed");
+            }
+            exchange(address, token, "/action/next", String::new()).await
+        };
         tokio::pin!(poll);
         loop {
             let audio = state.lock().unwrap().audio;
@@ -866,6 +878,18 @@ async fn bridge_session(
             if last.as_ref() != Some(&snapshot) {
                 // Android reads Content-Length UTF-8 bytes through a character reader.
                 let body = crate::state::ascii_json(&snapshot)?;
+                if !forward_ready(state, serial.as_deref()).await {
+                    return Ok(());
+                }
+                {
+                    let db = state.lock().unwrap();
+                    if !db.bridge_active() || db.token.as_deref() != Some(token) {
+                        return Ok(());
+                    }
+                    if db.audio != audio {
+                        continue;
+                    }
+                }
                 exchange(address, token, "/state", body).await?;
                 last = Some(snapshot);
                 let mut db = state.lock().unwrap();

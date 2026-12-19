@@ -85,6 +85,8 @@ def connected_smoke():
     with session(None, desktop=True) as (call, cmd, pin):
         token = call("pair", cmd("invite"))["token"]
         process = psutil.Process(cmd("pid"))
+        time.sleep(1)
+        assert call("status", token=token)["host_id"] == pin
         measurements = {"show": [], "hide": []}
         for cycle in range(6):
             for phase in measurements:
@@ -109,7 +111,20 @@ def connected_smoke():
                     measurements[phase].append((round(max(private), 2), max(handles), round(100*busy/elapsed, 3)))
         for phase, values in measurements.items():
             print("Connected HTTPS", phase, "peak private MiB, handles, % one core under traffic", values)
-        cmd("show")
+        for phase in ("hide", "show"):
+            cmd(phase)
+            time.sleep(.6)
+            assert call("status", token=token)["host_id"] == pin
+            tree = [process, *process.children(recursive=True)]
+            cpu = sum(sum(p.cpu_times()[:2]) for p in tree)
+            start = time.monotonic()
+            time.sleep(12)
+            elapsed = time.monotonic() - start
+            assert process.children(recursive=True) == tree[1:]
+            busy = sum(sum(p.cpu_times()[:2]) for p in tree) - cpu
+            print("Paired idle", phase, "private MiB, % one core",
+                  round(sum(p.memory_info().private for p in tree)/2**20, 2), round(100*busy/elapsed, 3))
+            assert call("status", token=token)["host_id"] == pin
 
 
 def exercise(folder):
